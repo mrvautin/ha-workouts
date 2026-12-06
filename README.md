@@ -689,9 +689,18 @@ docker compose -f docker-compose.dev.yml up -d
 ```
 
 ```bash
+python3.13 -m venv .venv && source .venv/bin/activate
 pip install -r requirements-dev.txt
-ruff check custom_components/ha_workouts
+ruff check custom_components/ha_workouts tests
+pytest
 ```
+
+Tests live in `tests/` and run in CI on every push and pull request. They use
+`pytest-homeassistant-custom-component`, whose `hass` fixture runs real Home
+Assistant (storage included) in memory, so no running instance is needed.
+Garmin split parsing is tested against small synthetic FIT files built by
+`tests/fit_builder.py`. Never commit real activity files: they're personal
+data.
 
 ### Architecture
 

@@ -13,4 +13,4 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install ruff==0.16.3
-      - run: ruff check custom_components/ha_workouts
+      - run: ruff check custom_components/ha_workouts tests
