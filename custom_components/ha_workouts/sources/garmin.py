@@ -132,6 +132,19 @@ def _parse_hrv(raw: dict[str, Any] | None) -> tuple[float | None, float | None, 
     )
 
 
+def _parse_hr_time_in_zones(item: dict[str, Any]) -> list[float] | None:
+    """Read hrTimeInZone_1..5 (seconds) off an activities-list entry.
+
+    Present on the same SummarizedActivityDTO response as every other
+    activity field (confirmed against a real account), so no extra request.
+    None when Garmin sent none of them, e.g. an activity recorded without HR.
+    """
+    zones = [item.get(f"hrTimeInZone_{zone}") for zone in range(1, 6)]
+    if all(value is None for value in zones):
+        return None
+    return [float(value or 0.0) for value in zones]
+
+
 def _parse_splits_from_fit(fit_zip_bytes: bytes) -> list[ActivitySplit]:
     """Parse per-km/mile auto-lap splits out of a downloaded .FIT file's
     `lap` messages — see module docstring for why this, rather than any
@@ -518,6 +531,7 @@ class GarminSource(WorkoutSource):
             max_heart_rate=item.get("maxHR"),
             elevation_gain_meters=item.get("elevationGain"),
             name=item.get("activityName"),
+            hr_time_in_zone_seconds=_parse_hr_time_in_zones(item),
             # All of the below ride on this same SummarizedActivityDTO
             # response — no extra API call, see models.py's Activity docstring.
             avg_running_cadence_spm=item.get("averageRunningCadenceInStepsPerMinute"),

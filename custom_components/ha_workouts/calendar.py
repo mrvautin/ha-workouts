@@ -102,6 +102,7 @@ def _build_description(activity: Activity) -> str:
         if activity.max_heart_rate:
             hr_part += f" (max {activity.max_heart_rate:.0f})"
         lines.append(hr_part)
+    lines.extend(_format_hr_zone_lines(activity.hr_time_in_zone_seconds))
     if activity.elevation_gain_meters:
         lines.append(f"Elevation gain: {activity.elevation_gain_meters:.0f} m")
 
@@ -118,6 +119,16 @@ def _build_description(activity: Activity) -> str:
         )
 
     return "\n".join(lines)
+
+
+def _format_hr_zone_lines(zone_seconds: list[float] | None) -> list[str]:
+    total = sum(zone_seconds or [])
+    if total <= 0:
+        return []
+    lines = ["Time in HR zones:"]
+    for zone, seconds in enumerate(zone_seconds, start=1):
+        lines.append(f"  Zone {zone}: {_format_duration(seconds)} ({seconds / total:.0%})")
+    return lines
 
 
 def _format_split_line(split: ActivitySplit) -> str:

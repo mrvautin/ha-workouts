@@ -78,6 +78,10 @@ class Activity:
     #: None means "not fetched/not available" — distinct from an empty list,
     #: which would mean "fetched, but the activity genuinely had no laps".
     splits: list[ActivitySplit] | None = None
+    #: Seconds spent in each heart-rate zone, zone 1 first (Garmin reports
+    #: five). Zone boundaries are the user's own, as set on their device/
+    #: Garmin Connect. None when the source doesn't report it.
+    hr_time_in_zone_seconds: list[float] | None = None
 
     # --- Running/cycling form, power, and training-load fields ------------
     # Currently populated only by Garmin's official Personal API (see

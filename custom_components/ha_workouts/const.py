@@ -108,6 +108,17 @@ DEFAULT_BACKFILL_DAYS = 365
 #: without ever bursting Garmin's rate limits.
 SPLITS_BACKFILL_PAUSE_SECONDS = 45.0
 
+#: Bump this (never lower it) in a release that needs every existing install
+#: to re-fetch its saved activity history ONCE after upgrading — e.g. a new
+#: Activity field the saved log should gain, or a fix to badly stored data.
+#: Leave it alone otherwise: the refresh only runs on an install whose saved
+#: revision is lower than this, then records this value so it won't run again
+#: until the next bump. See statistics_import.async_refresh_activity_log.
+#:
+#: History: 1 = 0.18.0 — restore fields lost by the old activity log loader
+#: (cadence, power, training effect, fastest splits...) and add HR zones.
+ACTIVITY_REFRESH_REVISION = 1
+
 CONF_WEEK_START_DAY = "week_start_day"
 
 #: HA has no system-wide "first day of week" setting an integration can read

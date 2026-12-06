@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from dataclasses import asdict
+from dataclasses import asdict, fields, replace
 from datetime import date, datetime, timedelta
 from typing import TYPE_CHECKING
 
@@ -51,10 +51,26 @@ def _activity_to_dict(activity: Activity) -> dict:
     return data
 
 
+def _known_fields(cls: type, data: dict) -> dict:
+    """The subset of data whose keys are fields of the dataclass cls.
+
+    Loading by field name (rather than listing each field by hand) means a
+    field added to Activity/ActivitySplit later round-trips through the log
+    automatically. A hand-written list used to sit here and silently dropped
+    every field it didn't name — and since each save rewrites the whole log
+    from what was loaded, those fields were then erased from disk too. Keys
+    for fields that no longer exist are ignored so old saved data still loads.
+    """
+    names = {f.name for f in fields(cls)}
+    return {key: value for key, value in data.items() if key in names}
+
+
 def _activity_from_dict(data: dict) -> Activity:
     splits_data = data.get("splits")
     splits = (
-        [ActivitySplit(**split) for split in splits_data] if splits_data is not None else None
+        [ActivitySplit(**_known_fields(ActivitySplit, split)) for split in splits_data]
+        if splits_data is not None
+        else None
     )
     start = datetime.fromisoformat(data["start"])
     if data["source"] == "strava" and start.tzinfo is not None:
@@ -65,18 +81,12 @@ def _activity_from_dict(data: dict) -> Activity:
         # offset late.
         start = start.replace(tzinfo=None)
     return Activity(
-        source=data["source"],
-        source_id=data["source_id"],
-        activity_type=ActivityType(data["activity_type"]),
-        start=start,
-        duration_seconds=data["duration_seconds"],
-        distance_meters=data.get("distance_meters"),
-        calories=data.get("calories"),
-        avg_heart_rate=data.get("avg_heart_rate"),
-        max_heart_rate=data.get("max_heart_rate"),
-        elevation_gain_meters=data.get("elevation_gain_meters"),
-        name=data.get("name"),
-        splits=splits,
+        **{
+            **_known_fields(Activity, data),
+            "activity_type": ActivityType(data["activity_type"]),
+            "start": start,
+            "splits": splits,
+        }
     )
 
 
@@ -149,6 +159,26 @@ async def async_wipe_activity_log(hass: HomeAssistant, entry_slug: str) -> None:
     delete+re-add indefinitely.
     """
     await _store(hass, entry_slug).async_remove()
+    await _refresh_revision_store(hass, entry_slug).async_remove()
+
+
+def _refresh_revision_store(hass: HomeAssistant, entry_slug: str) -> Store[int]:
+    return Store(
+        hass, _STORAGE_VERSION, f"ha_workouts_activity_refresh_revision_{entry_slug}"
+    )
+
+
+async def async_get_activity_refresh_revision(hass: HomeAssistant, entry_slug: str) -> int:
+    """The const.ACTIVITY_REFRESH_REVISION this source's log was last
+    refreshed to; 0 if never (any install from before the mechanism existed).
+    """
+    return await _refresh_revision_store(hass, entry_slug).async_load() or 0
+
+
+async def async_set_activity_refresh_revision(
+    hass: HomeAssistant, entry_slug: str, revision: int
+) -> None:
+    await _refresh_revision_store(hass, entry_slug).async_save(revision)
 
 
 async def async_record_activities(
@@ -168,8 +198,31 @@ async def async_record_activities(
         return
     existing = await async_load_activities(hass, entry_slug)
     for activity in new_activities:
-        existing[activity.source_id] = activity
+        previous = existing.get(activity.source_id)
+        existing[activity.source_id] = (
+            _fill_missing_from(activity, previous) if previous else activity
+        )
     await async_save_activities(hass, entry_slug, existing)
+
+
+def _fill_missing_from(incoming: Activity, previous: Activity) -> Activity:
+    """incoming, with any field it has no value for (None) taken from previous.
+
+    Different fetch paths return different subsets of an activity: a history
+    import never fetches splits (they come from a separate, slow per-activity
+    job), and Strava's bulk list has no calories (only its per-day detail call
+    does). Replacing the saved record wholesale would wipe those — e.g. every
+    history import used to erase all saved splits, forcing the splits backfill
+    to re-download them all. A field that genuinely needs clearing must go
+    through async_save_activities directly, as
+    async_reset_single_whole_activity_splits does.
+    """
+    fills = {
+        f.name: getattr(previous, f.name)
+        for f in fields(Activity)
+        if getattr(incoming, f.name) is None and getattr(previous, f.name) is not None
+    }
+    return replace(incoming, **fills) if fills else incoming
 
 
 async def async_get_activities_in_range(
