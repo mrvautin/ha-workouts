@@ -53,6 +53,7 @@ from .statistics_import import (
     async_backfill_activity_statistics,
     async_backfill_personal_bests,
     async_get_earliest_known_activity_day,
+    async_refresh_activity_log,
     entity_id_slug,
     statistic_id_slug,
 )
@@ -881,6 +882,17 @@ async def async_setup_entry(
         # than racing it and permanently starting from 0 if the backfill is
         # still running at setup time.
         backfill_task.add_done_callback(_add_activity_type_sensors)
+
+        # One-time re-fetch of saved history when a release bumps
+        # const.ACTIVITY_REFRESH_REVISION; a no-op on every other start.
+        # Background task — see the statistics backfill's comment above.
+        entry.async_create_background_task(
+            hass,
+            async_refresh_activity_log(
+                hass, entry_slug, coordinator.source, coordinator.request_lock
+            ),
+            name=f"ha_workouts_{entry_slug}_activity_refresh",
+        )
 
         if source_type == SOURCE_GARMIN:
 

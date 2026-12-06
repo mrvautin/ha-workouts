@@ -102,6 +102,9 @@ def _build_description(activity: Activity) -> str:
         if activity.max_heart_rate:
             hr_part += f" (max {activity.max_heart_rate:.0f})"
         lines.append(hr_part)
+    lines.extend(
+        _format_hr_zone_lines(activity.hr_time_in_zone_seconds, activity.duration_seconds)
+    )
     if activity.elevation_gain_meters:
         lines.append(f"Elevation gain: {activity.elevation_gain_meters:.0f} m")
 
@@ -118,6 +121,30 @@ def _build_description(activity: Activity) -> str:
         )
 
     return "\n".join(lines)
+
+
+def _format_hr_zone_lines(zone_seconds: list[float] | None, duration_seconds: float) -> list[str]:
+    zoned = sum(zone_seconds or [])
+    if zoned <= 0:
+        return []
+    # Percentages are of the whole workout, not of the zoned time: Garmin
+    # doesn't count time below zone 1, so the zones can cover well under the
+    # full duration (a real 31-min run had only 18 min zoned) and their share
+    # of each other would overstate every zone. max() keeps any rounding
+    # where the zones slightly exceed the duration from going past 100%.
+    total = max(duration_seconds, zoned)
+    lines = ["Time in HR zones:"]
+    for zone, seconds in enumerate(zone_seconds, start=1):
+        lines.append(f"  Zone {zone}: {_format_duration(seconds)} ({seconds / total:.0%})")
+    # Not "below zone 1": time with no HR reading at all (e.g. a dropout on
+    # an indoor run) is also in no zone, and the data can't tell them apart.
+    unzoned = total - zoned
+    if unzoned >= 60:
+        lines.append(
+            f"  No zone (below zone 1 or no HR): {_format_duration(unzoned)} "
+            f"({unzoned / total:.0%})"
+        )
+    return lines
 
 
 def _format_split_line(split: ActivitySplit) -> str:

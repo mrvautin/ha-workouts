@@ -95,11 +95,14 @@ from homeassistant.util import dt as dt_util
 
 from .activity_log import (
     async_get_activities_in_range,
+    async_get_activity_refresh_revision,
+    async_load_activities,
     async_record_activities,
+    async_set_activity_refresh_revision,
     async_wipe_activity_log,
 )
 from .backfill_progress import BackfillProgress
-from .const import DOMAIN
+from .const import ACTIVITY_REFRESH_REVISION, DOMAIN
 from .models import Activity, ActivityType
 from .personal_bests import (
     async_has_scanned_history_for_bests,
@@ -646,6 +649,76 @@ async def async_backfill_personal_bests(
             await async_mark_history_scanned_for_bests(hass, entry_slug)
     except Exception:  # best-effort: never blocks setup or the main backfill
         _LOGGER.exception("Personal-bests history scan failed for %s", entry_slug)
+
+
+async def async_refresh_activity_log(
+    hass: HomeAssistant,
+    entry_slug: str,
+    source: WorkoutSource,
+    request_lock: asyncio.Lock,
+) -> None:
+    """Re-fetch every saved activity once per const.ACTIVITY_REFRESH_REVISION
+    bump, so an existing install picks up fields its saved log is missing.
+
+    Needed because nothing else re-fetches already-imported history: the
+    statistics backfill skips any range whose statistics are covered (see
+    _range_fully_covered), and the live poll only ever fetches today.
+
+    Covers exactly the span the log already holds (its earliest saved
+    activity to today) in the same paced 90-day chunks as the main backfill —
+    a handful of requests for most accounts. async_record_activities merges
+    rather than replaces, so splits and anything else this bulk fetch doesn't
+    return survive.
+
+    A new install (empty log) has nothing stale to fix — the first history
+    import fetches everything fresh — so it's just marked current. The
+    revision is only saved once every chunk succeeded; a failure part-way
+    retries the whole refresh on the next start.
+    """
+    revision = await async_get_activity_refresh_revision(hass, entry_slug)
+    if revision >= ACTIVITY_REFRESH_REVISION:
+        return
+
+    saved_days = [
+        activity.start.date()
+        for activity in (await async_load_activities(hass, entry_slug)).values()
+        # Garmin's parser falls back to datetime.min for a missing start;
+        # letting that set the range would walk ~2,000 years of chunks.
+        if activity.start.year >= 1970
+    ]
+    if not saved_days:
+        await async_set_activity_refresh_revision(hass, entry_slug, ACTIVITY_REFRESH_REVISION)
+        return
+
+    start_day = min(saved_days)
+    end_day = dt_util.now().date()
+    _LOGGER.info(
+        "Refreshing saved %s activities from %s to %s (refresh revision %d -> %d)",
+        entry_slug,
+        start_day,
+        end_day,
+        revision,
+        ACTIVITY_REFRESH_REVISION,
+    )
+    # No status sensor of its own — see async_backfill_personal_bests's
+    # identical throwaway BackfillProgress for why one is still needed.
+    throwaway_progress = BackfillProgress()
+    try:
+        chunk_end = end_day
+        while chunk_end >= start_day:
+            chunk_start = max(start_day, chunk_end - timedelta(days=_CHUNK_DAYS - 1))
+            activities = await _fetch_chunk_with_backoff(
+                source, chunk_start, chunk_end, throwaway_progress, request_lock
+            )
+            if activities:
+                await async_record_activities(hass, entry_slug, activities)
+            chunk_end = chunk_start - timedelta(days=1)
+            if chunk_end >= start_day:
+                await asyncio.sleep(source.backfill_chunk_pause_seconds)
+        await async_set_activity_refresh_revision(hass, entry_slug, ACTIVITY_REFRESH_REVISION)
+        _LOGGER.info("Finished refreshing saved %s activities", entry_slug)
+    except Exception:  # best-effort: retried next start, never blocks setup
+        _LOGGER.exception("Refreshing saved %s activities failed", entry_slug)
 
 
 async def _fetch_chunk_with_backoff(

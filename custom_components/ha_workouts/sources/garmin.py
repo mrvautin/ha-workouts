@@ -95,6 +95,7 @@ _NETWORK_ERROR_BACKOFF_SECONDS = 30.0
 # Garmin's own activity type keys, mapped to our normalized ActivityType.
 _ACTIVITY_TYPE_MAP: dict[str, ActivityType] = {
     "running": ActivityType.RUNNING,
+    "indoor_running": ActivityType.RUNNING,
     "treadmill_running": ActivityType.RUNNING,
     "trail_running": ActivityType.RUNNING,
     "cycling": ActivityType.CYCLING,
@@ -110,10 +111,25 @@ _ACTIVITY_TYPE_MAP: dict[str, ActivityType] = {
 }
 
 
-def _map_activity_type(garmin_type: str | None) -> ActivityType:
-    if not garmin_type:
-        return ActivityType.OTHER
-    return _ACTIVITY_TYPE_MAP.get(garmin_type.lower(), ActivityType.OTHER)
+#: Fallback for type keys missing from _ACTIVITY_TYPE_MAP: Garmin gives each
+#: variant (treadmill_running, indoor_running...) a parentTypeId pointing at
+#: its top-level type's typeId, so a variant we haven't listed still lands in
+#: the right category instead of OTHER. Only ids confirmed against a real
+#: account's history are listed (top-level types themselves have parent 17,
+#: "all", which is deliberately absent).
+_PARENT_TYPE_ID_MAP: dict[int, ActivityType] = {
+    1: ActivityType.RUNNING,
+    2: ActivityType.CYCLING,
+    9: ActivityType.WALKING,
+}
+
+
+def _map_activity_type(activity_type: dict[str, Any]) -> ActivityType:
+    """Map an activities-list entry's activityType object to ActivityType."""
+    type_key = (activity_type.get("typeKey") or "").lower()
+    if type_key in _ACTIVITY_TYPE_MAP:
+        return _ACTIVITY_TYPE_MAP[type_key]
+    return _PARENT_TYPE_ID_MAP.get(activity_type.get("parentTypeId"), ActivityType.OTHER)
 
 
 def _parse_hrv(raw: dict[str, Any] | None) -> tuple[float | None, float | None, str | None]:
@@ -130,6 +146,19 @@ def _parse_hrv(raw: dict[str, Any] | None) -> tuple[float | None, float | None, 
         summary.get("weeklyAvg"),
         summary.get("status"),
     )
+
+
+def _parse_hr_time_in_zones(item: dict[str, Any]) -> list[float] | None:
+    """Read hrTimeInZone_1..5 (seconds) off an activities-list entry.
+
+    Present on the same SummarizedActivityDTO response as every other
+    activity field (confirmed against a real account), so no extra request.
+    None when Garmin sent none of them, e.g. an activity recorded without HR.
+    """
+    zones = [item.get(f"hrTimeInZone_{zone}") for zone in range(1, 6)]
+    if all(value is None for value in zones):
+        return None
+    return [float(value or 0.0) for value in zones]
 
 
 def _parse_splits_from_fit(fit_zip_bytes: bytes) -> list[ActivitySplit]:
@@ -505,11 +534,10 @@ class GarminSource(WorkoutSource):
         return activities
 
     def _parse_activity(self, item: dict[str, Any]) -> Activity:
-        activity_type_key = (item.get("activityType") or {}).get("typeKey")
         return Activity(
             source=self.key,
             source_id=str(item.get("activityId")),
-            activity_type=_map_activity_type(activity_type_key),
+            activity_type=_map_activity_type(item.get("activityType") or {}),
             start=_parse_garmin_datetime(item.get("startTimeLocal")),
             duration_seconds=float(item.get("duration") or 0),
             distance_meters=item.get("distance"),
@@ -518,6 +546,7 @@ class GarminSource(WorkoutSource):
             max_heart_rate=item.get("maxHR"),
             elevation_gain_meters=item.get("elevationGain"),
             name=item.get("activityName"),
+            hr_time_in_zone_seconds=_parse_hr_time_in_zones(item),
             # All of the below ride on this same SummarizedActivityDTO
             # response — no extra API call, see models.py's Activity docstring.
             avg_running_cadence_spm=item.get("averageRunningCadenceInStepsPerMinute"),
