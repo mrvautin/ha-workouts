@@ -114,11 +114,6 @@ SPLITS_BACKFILL_PAUSE_SECONDS = 45.0
 #: Leave it alone otherwise: the refresh only runs on an install whose saved
 #: revision is lower than this, then records this value so it won't run again
 #: until the next bump. See statistics_import.async_refresh_activity_log.
-#:
-#: History: 1 = 0.18.0 — restore fields lost by the old activity log loader
-#: (cadence, power, training effect, fastest splits...) and add HR zones.
-#: 2 = 0.18.1 — reclassify Strava e-bike, handcycle, velomobile and virtual
-#: run activities saved as "other".
 ACTIVITY_REFRESH_REVISION = 2
 
 CONF_WEEK_START_DAY = "week_start_day"
