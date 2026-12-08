@@ -12,7 +12,12 @@ from custom_components.ha_workouts.sources.strava import StravaSource, _map_acti
     [
         ("Run", ActivityType.RUNNING),
         ("TrailRun", ActivityType.RUNNING),
+        ("VirtualRun", ActivityType.RUNNING),
         ("VirtualRide", ActivityType.CYCLING),
+        ("EBikeRide", ActivityType.CYCLING),  # issue #17
+        ("EMountainBikeRide", ActivityType.CYCLING),
+        ("Handcycle", ActivityType.CYCLING),
+        ("Velomobile", ActivityType.CYCLING),
         ("Swim", ActivityType.SWIMMING),
         ("WeightTraining", ActivityType.STRENGTH_TRAINING),
         ("Kitesurf", ActivityType.OTHER),

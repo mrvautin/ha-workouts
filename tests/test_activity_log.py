@@ -126,6 +126,14 @@ async def test_record_new_values_win(hass):
     assert (stored.calories, stored.name) == (410.0, "New")
 
 
+async def test_record_reclassifies_activity_type(hass):
+    # A newly mapped type (e.g. Strava EBikeRide, issue #17) must replace
+    # the OTHER saved before the mapping existed.
+    await async_record_activities(hass, SLUG, [_activity(activity_type=ActivityType.OTHER)])
+    await async_record_activities(hass, SLUG, [_activity(activity_type=ActivityType.CYCLING)])
+    assert (await async_load_activities(hass, SLUG))["1"].activity_type == ActivityType.CYCLING
+
+
 async def test_record_keeps_empty_splits_as_fetched_no_laps(hass):
     # [] means "fetched, no laps", which is a value and must not be replaced.
     await async_record_activities(hass, SLUG, [_activity(splits=[_split()])])

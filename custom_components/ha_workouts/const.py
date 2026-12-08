@@ -117,7 +117,9 @@ SPLITS_BACKFILL_PAUSE_SECONDS = 45.0
 #:
 #: History: 1 = 0.18.0 — restore fields lost by the old activity log loader
 #: (cadence, power, training effect, fastest splits...) and add HR zones.
-ACTIVITY_REFRESH_REVISION = 1
+#: 2 = 0.18.1 — reclassify Strava e-bike, handcycle, velomobile and virtual
+#: run activities saved as "other".
+ACTIVITY_REFRESH_REVISION = 2
 
 CONF_WEEK_START_DAY = "week_start_day"
 
