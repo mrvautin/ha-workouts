@@ -40,6 +40,8 @@ from collections import deque
 from datetime import date, datetime
 from typing import Any
 
+from homeassistant.util import dt as dt_util
+
 from ..models import Activity, ActivityType, WorkoutData
 from .base import WorkoutSource
 
@@ -94,6 +96,29 @@ def _map_activity_type(apple_type: str | None) -> ActivityType:
     return _ACTIVITY_TYPE_MAP.get(apple_type.strip().lower(), ActivityType.OTHER)
 
 
+def _parse_localized_number(text: str) -> float:
+    """Parse a number that may use a comma as either separator.
+
+    Shortcuts formats numbers in the phone's locale: '1,234.5' in English but
+    '1.234,5' or '11,4' in e.g. Italian (issue #19). When both separators
+    appear, the last one is the decimal point. A lone comma is a thousands
+    separator only when followed by exactly three digits ('1,234'), otherwise
+    it's a decimal comma ('11,4'). Raises ValueError if unparseable.
+    """
+    text = text.strip()
+    if "," in text and "." in text:
+        if text.rfind(",") > text.rfind("."):
+            text = text.replace(".", "").replace(",", ".")
+        else:
+            text = text.replace(",", "")
+    elif "," in text:
+        if text.count(",") > 1 or len(text.rpartition(",")[2]) == 3:
+            text = text.replace(",", "")
+        else:
+            text = text.replace(",", ".")
+    return float(text)
+
+
 def _parse_number_and_unit(value: str | None) -> tuple[float, str] | None:
     """Parse a string like '11.4 km' or '724 kcal' into (11.4, 'km')."""
     if not value:
@@ -103,7 +128,7 @@ def _parse_number_and_unit(value: str | None) -> tuple[float, str] | None:
         return None
     number_str, unit = match.groups()
     try:
-        number = float(number_str.replace(",", ""))
+        number = _parse_localized_number(number_str)
     except ValueError:
         return None
     return number, (unit or "").strip().lower()
@@ -133,8 +158,32 @@ def _parse_calories_kcal(value: str | None) -> float | None:
     return number * factor
 
 
+def _parse_iso_datetime(value: str) -> datetime | None:
+    """Parse an ISO 8601 date, e.g. from Shortcuts' Format Date → ISO 8601.
+
+    Accepts '2026-12-09T07:44:10+01:00', '2026-12-09T06:44:10Z', and the
+    '2026-12-09 07:44:10 +0100' form. A date with an offset is converted to
+    HA's local time and made naive, matching the local wall-clock time every
+    source stores in Activity.start (see calendar.py's _to_event).
+    """
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        try:
+            parsed = datetime.strptime(value, "%Y-%m-%d %H:%M:%S %z")
+        except ValueError:
+            return None
+    if parsed.tzinfo is not None:
+        parsed = dt_util.as_local(parsed).replace(tzinfo=None)
+    return parsed
+
+
 def _parse_apple_datetime(value: str | None) -> datetime | None:
-    """Parse Shortcuts' 'DD Mon YYYY at H:MM am/pm' date format.
+    """Parse an ISO 8601 date, or Shortcuts' 'DD Mon YYYY at H:MM am/pm' format.
+
+    ISO 8601 is the locale-independent option and works for every phone
+    language/region. The 'DD Mon YYYY' format is the English-locale default,
+    kept for Shortcuts set up before ISO was supported (issue #19).
 
     Shortcuts renders a narrow no-break space before am/pm (U+202F) depending on
     locale; normalized to a regular space before parsing.
@@ -142,6 +191,9 @@ def _parse_apple_datetime(value: str | None) -> datetime | None:
     if not value:
         return None
     normalized = value.replace(" ", " ").strip()
+    iso = _parse_iso_datetime(normalized)
+    if iso is not None:
+        return iso
     for fmt in ("%d %b %Y at %I:%M %p", "%d %B %Y at %I:%M %p"):
         try:
             # Deliberately naive: Shortcuts sends the phone's local wall-clock
@@ -193,7 +245,7 @@ class AppleHealthSource(WorkoutSource):
         duration_raw = payload.get("duration")
         if duration_raw is not None:
             try:
-                duration_seconds = float(str(duration_raw).replace(",", "")) * 60
+                duration_seconds = _parse_localized_number(str(duration_raw)) * 60
             except ValueError:
                 _LOGGER.warning(
                     "Apple Health workout %s has unparseable duration %r",
