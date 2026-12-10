@@ -258,7 +258,11 @@ your phone pushes each workout to it.
        - `id` — the workout's unique identifier (used to avoid
          double-counting if the Shortcut runs again over the same workout)
        - `type` — e.g. `Running`, `Cycling`, `Walking`, `Swimming`, `Hiking`
-       - `startDate` / `endDate`
+       - `startDate` / `endDate` — run each date through **Format Date**
+         with **ISO 8601** as the format (with time included), e.g.
+         `2026-12-09T07:44:10+01:00`. That works whatever language and
+         region your phone uses. A plain Shortcuts date such as
+         `16 Aug 2026 at 9:34 am` is still accepted, but only in English.
        - `duration` — in minutes
        - `distance` — with unit, e.g. `11.4 km` (also accepts `mi`)
        - `calories` — with unit, e.g. `724 kcal`
