@@ -35,7 +35,7 @@ Ported from Coros's own reference implementation (coroslab/COROS-MCP's
 skill/coros_mcp_login_gateway/scripts/coros_mcp_login.py — a synchronous,
 stdlib-only CLI helper) to this integration's async aiohttp style. Verified
 end-to-end against a real account before being wired into CorosSource:
-login, DCR, token exchange, tools/list, and real calls to all six tools
+login, DCR, token exchange, tools/list, and real calls to all the tools
 this integration uses.
 """
 from __future__ import annotations
@@ -328,7 +328,12 @@ class CorosMcpClient:
         )
         result = response.get("result")
         if not isinstance(result, dict):
-            raise WorkoutSourceError(f"Coros MCP {tool_name} response missing result")
+            # A JSON-RPC failure (e.g. an unknown tool) has "error" instead of
+            # "result" — include it, since it's the only clue to the cause.
+            detail = str(response.get("error") or response)[:500]
+            raise WorkoutSourceError(
+                f"Coros MCP {tool_name} response missing result: {detail}"
+            )
         if result.get("isError"):
             raise WorkoutSourceError(f"Coros MCP {tool_name} returned an error: {result}")
         content = result.get("content") or []

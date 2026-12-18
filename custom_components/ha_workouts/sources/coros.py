@@ -43,6 +43,7 @@ import json
 import logging
 from collections import deque
 from collections.abc import Callable
+from dataclasses import fields
 from datetime import UTC, date, datetime
 from typing import Any
 
@@ -429,7 +430,7 @@ class CorosSource(WorkoutSource):
         for tool_name, args, parser in (
             ("queryDailyHealthData", {"days": 3}, coros_mcp_parsers.parse_daily_health_data),
             (
-                "querySleepData",
+                "querySleepOverview",
                 {
                     "startDate": target_day.strftime("%Y%m%d"),
                     "endDate": target_day.strftime("%Y%m%d"),
@@ -446,10 +447,14 @@ class CorosSource(WorkoutSource):
                 },
                 coros_mcp_parsers.parse_sleep_hrv,
             ),
-            ("queryRecoveryStatus", {}, coros_mcp_parsers.parse_recovery_status),
             (
-                "queryTrainingLoadAssessment",
-                {"days": 3},
+                "queryEvoLab",
+                {"section": "recovery"},
+                coros_mcp_parsers.parse_recovery_status,
+            ),
+            (
+                "queryEvoLab",
+                {"section": "trainingLoad", "days": 3},
                 coros_mcp_parsers.parse_training_load,
             ),
         ):
@@ -464,7 +469,7 @@ class CorosSource(WorkoutSource):
     async def _fetch_fitness_assessment(self) -> FitnessAssessment | None:
         if self._mcp_tokens is None:
             return None
-        text = await self._call_mcp_tool("queryFitnessAssessmentOverview", {})
+        text = await self._call_mcp_tool("queryEvoLab", {"section": "overview"})
         if text is None:
             return None
         return coros_mcp_parsers.parse_fitness_assessment(self.key, text)
@@ -676,32 +681,12 @@ def _merge_daily_summaries(
     """
     if base is None:
         return new
-    for field_name in (
-        "steps",
-        "resting_heart_rate",
-        "sleep_seconds",
-        "stress_avg",
-        "body_battery_max",
-        "body_battery_min",
-        "active_calories",
-        "floors_climbed",
-        "vo2_max",
-        "hrv_last_night_avg",
-        "hrv_weekly_avg",
-        "hrv_status",
-        "training_readiness_score",
-        "training_readiness_level",
-        "training_readiness_feedback",
-        "sleep_score",
-        "recovery_level",
-        "recovery_percent",
-        "recovery_estimated_full_hours",
-        "training_load_short_term",
-        "training_load_long_term",
-    ):
-        new_value = getattr(new, field_name)
+    for field in fields(DailySummary):
+        if field.name in ("source", "day"):
+            continue
+        new_value = getattr(new, field.name)
         if new_value is not None:
-            setattr(base, field_name, new_value)
+            setattr(base, field.name, new_value)
     return base
 
 
