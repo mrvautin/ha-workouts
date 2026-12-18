@@ -90,10 +90,11 @@
     "step": {
       "init": {
         "title": "History import depth",
-        "description": "Increasing this will fetch and import the additional older history in the background. It will not re-import days already covered.\n\n{source_specific_note}\"Week starts on\" controls the week-to-date sensors (e.g. \"Running this week\") — Home Assistant has no global setting for this, only a per-card option, so it needs to be set here.",
+        "description": "Increasing this will fetch and import the additional older history in the background. It will not re-import days already covered.\n\n{source_specific_note}\"Week starts on\" controls the week-to-date sensors (e.g. \"Running this week\") — Home Assistant has no global setting for this, only a per-card option, so it needs to be set here.\n\n\"Distance units\" applies to the distance sensors and to distance and pace in the calendars. Statistics charts stay in km.",
         "data": {
           "backfill_days": "History to import",
           "week_start_day": "Week starts on",
+          "distance_unit": "Distance units",
           "connect_mcp": "Also connect Coros health & fitness data (steps, sleep, HRV, recovery, fitness assessment, training load)",
           "earliest_activity_date_override": "Earliest activity date (optional, advanced)"
         },
@@ -107,9 +108,10 @@
       },
       "apple_health_webhook": {
         "title": "Apple Health webhook URL",
-        "description": "**Your webhook URL:**\n`{webhook_url}`\n\nUse this if you need to set up the Shortcut again — e.g. on a new phone, or if you've lost the original URL. See the README for the full Shortcut setup steps.\n\n\"Week starts on\" controls the week-to-date sensors (e.g. \"Running this week\").",
+        "description": "**Your webhook URL:**\n`{webhook_url}`\n\nUse this if you need to set up the Shortcut again — e.g. on a new phone, or if you've lost the original URL. See the README for the full Shortcut setup steps.\n\n\"Week starts on\" controls the week-to-date sensors (e.g. \"Running this week\").\n\n\"Distance units\" applies to the distance sensors and to distance and pace in the calendar. Statistics charts stay in km.",
         "data": {
-          "week_start_day": "Week starts on"
+          "week_start_day": "Week starts on",
+          "distance_unit": "Distance units"
         }
       }
     }
@@ -304,6 +306,7 @@
     "metric": {
       "options": {
         "distance_km": "Distance (km)",
+        "distance_mi": "Distance (miles)",
         "duration_minutes": "Duration (minutes)",
         "calories": "Calories",
         "activity_count": "Number of activities"

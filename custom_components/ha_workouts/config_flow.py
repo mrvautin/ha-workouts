@@ -43,6 +43,7 @@ from .const import (
     CONF_COROS_MCP_EXPIRES_AT,
     CONF_COROS_MCP_REFRESH_TOKEN,
     CONF_COROS_REGION,
+    CONF_DISTANCE_UNIT,
     CONF_EARLIEST_ACTIVITY_DATE_OVERRIDE,
     CONF_GARMIN_API_KEY,
     CONF_OURA_ACCESS_TOKEN,
@@ -52,7 +53,9 @@ from .const import (
     COROS_REGION_OPTIONS,
     DEFAULT_BACKFILL_DAYS,
     DEFAULT_COROS_REGION,
+    DEFAULT_DISTANCE_UNIT,
     DEFAULT_WEEK_START_DAY,
+    DISTANCE_UNIT_OPTIONS,
     DOMAIN,
     SOURCE_APPLE_HEALTH,
     SOURCE_COROS,
@@ -685,6 +688,11 @@ def _current_week_start_label(options: dict[str, Any]) -> str:
     )
 
 
+def _current_distance_unit_label(options: dict[str, Any]) -> str:
+    current = options.get(CONF_DISTANCE_UNIT, DEFAULT_DISTANCE_UNIT)
+    return next(label for label, unit in DISTANCE_UNIT_OPTIONS.items() if unit == current)
+
+
 def _source_specific_backfill_note(source_type: str | None) -> str:
     """The "{source_specific_note}" slot in the options flow's "init" step
     description (strings.json) — this dialog is shared by every source that
@@ -723,6 +731,8 @@ class HaWorkoutsOptionsFlow(OptionsFlow):
     day-of-week setting an integration can read, only a per-card option in
     Statistics Graph/Statistic card YAML, so this needs to be our own setting.
 
+    Every source also gets a distance unit option (see units.py).
+
     For Apple Health: also re-displays the webhook URL (there's no backfill
     depth to configure — see sources/apple_health.py). This is the only way to
     see the URL again after initial setup, e.g. to set up the Shortcut on a
@@ -733,10 +743,11 @@ class HaWorkoutsOptionsFlow(OptionsFlow):
     def __init__(self) -> None:
         super().__init__()
         # Held between async_step_init and async_step_connect_coros_mcp
-        # (Coros-only, MCP-connect sub-step) so the backfill/week-start
-        # choice already made isn't lost while that extra step runs.
+        # (Coros-only, MCP-connect sub-step) so the backfill/week-start/
+        # unit choice already made isn't lost while that extra step runs.
         self._pending_backfill_days: int | None = None
         self._pending_week_start_day: int | None = None
+        self._pending_distance_unit: str | None = None
         self._pending_earliest_override: str | None = None
 
     async def async_step_init(
@@ -748,15 +759,18 @@ class HaWorkoutsOptionsFlow(OptionsFlow):
         if user_input is not None:
             backfill_days = BACKFILL_DAYS_OPTIONS[user_input[CONF_BACKFILL_DAYS]]
             week_start_day = WEEK_START_DAY_OPTIONS[user_input[CONF_WEEK_START_DAY]]
+            distance_unit = DISTANCE_UNIT_OPTIONS[user_input[CONF_DISTANCE_UNIT]]
             earliest_override = user_input.get(CONF_EARLIEST_ACTIVITY_DATE_OVERRIDE)
             if user_input.get(_CONNECT_MCP_FIELD):
                 self._pending_backfill_days = backfill_days
                 self._pending_week_start_day = week_start_day
+                self._pending_distance_unit = distance_unit
                 self._pending_earliest_override = earliest_override
                 return await self.async_step_connect_coros_mcp()
             options: dict[str, Any] = {
                 CONF_BACKFILL_DAYS: backfill_days,
                 CONF_WEEK_START_DAY: week_start_day,
+                CONF_DISTANCE_UNIT: distance_unit,
             }
             if earliest_override:
                 options[CONF_EARLIEST_ACTIVITY_DATE_OVERRIDE] = earliest_override
@@ -777,6 +791,10 @@ class HaWorkoutsOptionsFlow(OptionsFlow):
                 CONF_WEEK_START_DAY,
                 default=_current_week_start_label(self.config_entry.options),
             ): _label_selector(WEEK_START_DAY_OPTIONS),
+            vol.Required(
+                CONF_DISTANCE_UNIT,
+                default=_current_distance_unit_label(self.config_entry.options),
+            ): _label_selector(DISTANCE_UNIT_OPTIONS),
         }
         # Same optional override field as initial setup (_BACKFILL_SCHEMA) —
         # also lets someone fix a bad cached earliest-day value from before
@@ -851,6 +869,7 @@ class HaWorkoutsOptionsFlow(OptionsFlow):
                 options: dict[str, Any] = {
                     CONF_BACKFILL_DAYS: self._pending_backfill_days,
                     CONF_WEEK_START_DAY: self._pending_week_start_day,
+                    CONF_DISTANCE_UNIT: self._pending_distance_unit,
                 }
                 if self._pending_earliest_override:
                     options[CONF_EARLIEST_ACTIVITY_DATE_OVERRIDE] = (
@@ -865,7 +884,13 @@ class HaWorkoutsOptionsFlow(OptionsFlow):
     ) -> ConfigFlowResult:
         if user_input is not None:
             week_start_day = WEEK_START_DAY_OPTIONS[user_input[CONF_WEEK_START_DAY]]
-            return self.async_create_entry(data={CONF_WEEK_START_DAY: week_start_day})
+            distance_unit = DISTANCE_UNIT_OPTIONS[user_input[CONF_DISTANCE_UNIT]]
+            return self.async_create_entry(
+                data={
+                    CONF_WEEK_START_DAY: week_start_day,
+                    CONF_DISTANCE_UNIT: distance_unit,
+                }
+            )
 
         webhook_id = self.config_entry.data[CONF_WEBHOOK_ID]
         webhook_url = webhook.async_generate_url(self.hass, webhook_id)
@@ -875,6 +900,10 @@ class HaWorkoutsOptionsFlow(OptionsFlow):
                     CONF_WEEK_START_DAY,
                     default=_current_week_start_label(self.config_entry.options),
                 ): _label_selector(WEEK_START_DAY_OPTIONS),
+                vol.Required(
+                    CONF_DISTANCE_UNIT,
+                    default=_current_distance_unit_label(self.config_entry.options),
+                ): _label_selector(DISTANCE_UNIT_OPTIONS),
             }
         )
         return self.async_show_form(

@@ -24,6 +24,8 @@ it is an integration that connects existing fitness-tracking accounts
   each event showing distance, duration, pace, heart rate, and — for Garmin —
   a full per-km split breakdown (pace, heart rate, power, cadence, ground
   contact time, elevation per km).
+- Shows distance and pace in kilometres or miles (per-source option; follows
+  Home Assistant's unit system by default).
 - Exposes daily health metrics where the source provides them: steps,
   resting heart rate, HRV, sleep score, recovery, training load, body
   battery, stress.

@@ -57,6 +57,7 @@ from .statistics_import import (
     entity_id_slug,
     statistic_id_slug,
 )
+from .units import format_pace, get_distance_unit
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -66,6 +67,9 @@ class WorkoutSensorDescription(SensorEntityDescription):
     """Describes a daily-summary sensor and how to read its value from WorkoutData."""
 
     value_fn: Callable[[WorkoutData], object | None] = lambda data: None
+    #: Set instead of value_fn for a pace, in seconds per km. Shown as text in
+    #: the entry's distance unit, e.g. "4:45 /km" or "7:39 /mi".
+    pace_fn: Callable[[WorkoutData], float | None] | None = None
 
 
 #: Daily-summary sensors (steps, heart rate, body battery, etc.) — only
@@ -250,14 +254,14 @@ COROS_MCP_SENSORS: tuple[WorkoutSensorDescription, ...] = (
     WorkoutSensorDescription(
         key="fitness_threshold_pace",
         translation_key="fitness_threshold_pace",
-        # A "M:SS /km" string, not a number+unit: seconds-per-km is
+        # A "M:SS /km" (or /mi) string, not a number+unit: seconds-per-km is
         # technically what Coros returns, but nobody reads pace that way —
         # every runner expects e.g. "4:45 /km", not "285 s/km" (a real,
         # user-reported confusion). No state_class/native_unit_of_measurement
         # for the same reason hrv_status/recovery_level above have none —
         # this is a formatted string, not a plain numeric measurement.
-        value_fn=lambda data: (
-            _format_pace(data.fitness_assessment.threshold_pace_seconds_per_km)
+        pace_fn=lambda data: (
+            data.fitness_assessment.threshold_pace_seconds_per_km
             if data.fitness_assessment
             else None
         ),
@@ -545,19 +549,6 @@ def _format_duration(total_seconds: float | None) -> str | None:
     return f"{minutes}:{secs:02d}"
 
 
-def _format_pace(seconds_per_km: float | None) -> str | None:
-    """Format a seconds-per-km figure as "M:SS /km" — the way every runner
-    actually reads pace, not the raw number a source's API returns it as
-    (a real, user-reported confusion: Coros's threshold pace sensor showing
-    "285.0 s/km" instead of "4:45 /km").
-    """
-    if seconds_per_km is None:
-        return None
-    total_seconds = round(seconds_per_km)
-    minutes, seconds = divmod(total_seconds, 60)
-    return f"{minutes}:{seconds:02d} /km"
-
-
 def _activity_duration_minutes(activity: Activity) -> float:
     return round(activity.duration_seconds / 60, 1)
 
@@ -692,6 +683,32 @@ def _async_remove_stale_entities(
             registry.async_remove(registry_entry.entity_id)
 
 
+@callback
+def _async_sync_distance_units(
+    hass: HomeAssistant, entry: ConfigEntry, entities: list[SensorEntity]
+) -> None:
+    """Apply the entry's distance unit to sensors that are already registered.
+
+    HA only reads an integration's suggested unit when a sensor is first
+    registered, then keeps that in the registry's "sensor.private" options. So
+    changing the option later needs the stored suggestion updating too. The
+    user's own per-entity unit lives under "sensor", which this never touches.
+    """
+    unit = get_distance_unit(hass, entry)
+    registry = er.async_get(hass)
+    for entity in entities:
+        if entity.device_class != SensorDeviceClass.DISTANCE:
+            continue
+        entity_id = registry.async_get_entity_id("sensor", DOMAIN, entity.unique_id)
+        if entity_id is None:
+            continue
+        stored = registry.entities[entity_id].options.get("sensor.private", {})
+        if stored.get("suggested_unit_of_measurement") != unit:
+            registry.async_update_entity_options(
+                entity_id, "sensor.private", {"suggested_unit_of_measurement": unit}
+            )
+
+
 async def async_setup_entry(
     hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback
 ) -> None:
@@ -790,6 +807,7 @@ async def async_setup_entry(
             for activity_type in ActivityType
             for period in ("week", "month", "year")
         )
+        _async_sync_distance_units(hass, entry, activity_entities)
         async_add_entities(activity_entities)
         current_unique_ids.update(
             f"{entry.entry_id}_{description.key}" for description in ACTIVITY_TYPE_SENSORS
@@ -991,10 +1009,29 @@ class WorkoutSensor(CoordinatorEntity[WorkoutDataUpdateCoordinator], SensorEntit
     def native_value(self) -> object | None:
         if self.coordinator.data is None:
             return None
+        if (pace_fn := self.entity_description.pace_fn) is not None:
+            unit = get_distance_unit(self.hass, self.coordinator.entry)
+            pace = format_pace(pace_fn(self.coordinator.data), unit)
+            # "4:45 /km": this sensor has always had the space.
+            return pace.replace("/", " /") if pace else None
         return self.entity_description.value_fn(self.coordinator.data)
 
 
-class CumulativeActivitySensor(CoordinatorEntity[WorkoutDataUpdateCoordinator], SensorEntity):
+class DistanceUnitSensor(CoordinatorEntity[WorkoutDataUpdateCoordinator], SensorEntity):
+    """Base for sensors that can be a distance: suggests the entry's unit.
+
+    The native unit stays km and HA does the converting, so a unit the user
+    picks in the entity's own settings still wins.
+    """
+
+    @property
+    def suggested_unit_of_measurement(self) -> str | None:
+        if self.device_class != SensorDeviceClass.DISTANCE:
+            return None
+        return get_distance_unit(self.hass, self.coordinator.entry)
+
+
+class CumulativeActivitySensor(DistanceUnitSensor):
     """A per-activity-type lifetime-cumulative sensor (e.g. total km ever run).
 
     Reports a genuinely non-decreasing running total rather than "today's total" —
@@ -1131,7 +1168,7 @@ class CumulativeActivitySensor(CoordinatorEntity[WorkoutDataUpdateCoordinator], 
         return round(self._cumulative_total, 2)
 
 
-class PeriodToDateSensor(CoordinatorEntity[WorkoutDataUpdateCoordinator], SensorEntity):
+class PeriodToDateSensor(DistanceUnitSensor):
     """Week/month/year-to-date total for one activity type.
 
     See period_sensors.py's module docstring for why this exists: HA core's

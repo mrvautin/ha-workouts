@@ -27,6 +27,13 @@ from .activity_log import async_get_activities_in_range
 from .const import DOMAIN
 from .coordinator import WorkoutDataUpdateCoordinator
 from .models import Activity, ActivitySplit, ActivityType
+from .units import (
+    METERS_PER_KM,
+    METERS_PER_MILE,
+    format_distance,
+    format_pace,
+    get_distance_unit,
+)
 
 
 async def async_setup_entry(
@@ -56,13 +63,6 @@ async def async_setup_entry(
             registry.async_remove(registry_entry.entity_id)
 
 
-def _format_pace(seconds_per_km: float | None) -> str | None:
-    if not seconds_per_km:
-        return None
-    minutes, seconds = divmod(round(seconds_per_km), 60)
-    return f"{minutes}:{seconds:02d}/km"
-
-
 def _format_duration(total_seconds: float) -> str:
     total_seconds = round(total_seconds)
     hours, remainder = divmod(total_seconds, 3600)
@@ -72,10 +72,10 @@ def _format_duration(total_seconds: float) -> str:
     return f"{minutes}:{seconds:02d}"
 
 
-def _build_description(activity: Activity) -> str:
+def _build_description(activity: Activity, unit: str) -> str:
     lines: list[str] = []
     if activity.distance_meters:
-        lines.append(f"Distance: {activity.distance_meters / 1000:.2f} km")
+        lines.append(f"Distance: {format_distance(activity.distance_meters, unit)}")
     lines.append(f"Duration: {_format_duration(activity.duration_seconds)}")
     # Moving vs elapsed only differ when at least one split actually
     # recorded stopped time (e.g. waiting at a light) — splits are the only
@@ -92,7 +92,7 @@ def _build_description(activity: Activity) -> str:
                 f"{_format_duration(total_elapsed)} elapsed)"
             )
     if activity.distance_meters and activity.duration_seconds:
-        avg_pace = _format_pace(activity.duration_seconds / (activity.distance_meters / 1000))
+        avg_pace = format_pace(activity.duration_seconds / (activity.distance_meters / 1000), unit)
         if avg_pace:
             lines.append(f"Average pace: {avg_pace}")
     if activity.calories:
@@ -111,8 +111,9 @@ def _build_description(activity: Activity) -> str:
     if activity.splits:
         lines.append("")
         lines.append("Splits:")
+        lap_name = _lap_name(activity.splits)
         for split in activity.splits:
-            lines.append(_format_split_line(split))
+            lines.append(_format_split_line(split, lap_name, unit))
     elif activity.splits is None:
         lines.append("")
         lines.append(
@@ -147,13 +148,31 @@ def _format_hr_zone_lines(zone_seconds: list[float] | None, duration_seconds: fl
     return lines
 
 
-def _format_split_line(split: ActivitySplit) -> str:
-    pace = _format_pace(split.avg_pace_seconds_per_km)
+def _lap_name(splits: list[ActivitySplit]) -> str:
+    """What to call each split: "km", "mile", or just "lap".
+
+    The watch decides where laps fall (auto-lap every km or mile, or the lap
+    button), whatever unit we display in. The last split is ignored when there
+    are others, since it's usually a partial one.
+    """
+    full_laps = splits[:-1] or splits
+    for name, lap_meters in (("km", METERS_PER_KM), ("mile", METERS_PER_MILE)):
+        if all(abs(s.distance_meters - lap_meters) <= lap_meters * 0.05 for s in full_laps):
+            return name
+    return "lap"
+
+
+def _format_split_line(split: ActivitySplit, lap_name: str, unit: str) -> str:
+    pace = format_pace(split.avg_pace_seconds_per_km, unit)
     pace_part = f", {pace}" if pace else ""
     # Partial final split (e.g. a 14.23 km run's last entry is 0.23 km, not
     # a full km) — flagged so it doesn't read as a genuinely slow/fast km.
-    is_partial = split.distance_meters < 950
-    label = f"km {split.index}" + (f" ({split.distance_meters / 1000:.2f} km)" if is_partial else "")
+    # A plain "lap" can be any length, so it always shows its distance.
+    full_meters = {"km": METERS_PER_KM, "mile": METERS_PER_MILE}.get(lap_name)
+    show_distance = full_meters is None or split.distance_meters < full_meters * 0.95
+    label = f"{lap_name} {split.index}" + (
+        f" ({format_distance(split.distance_meters, unit)})" if show_distance else ""
+    )
 
     detail_parts: list[str] = []
     if split.avg_heart_rate:
@@ -195,6 +214,7 @@ class ActivityTypeCalendar(CalendarEntity):
         activity_type: ActivityType,
     ) -> None:
         self._hass = coordinator.hass
+        self._entry = entry
         self._entry_slug = coordinator.source.key
         self._activity_type = activity_type
         self._attr_unique_id = f"{entry.entry_id}_{activity_type.value}_calendar"
@@ -226,6 +246,7 @@ class ActivityTypeCalendar(CalendarEntity):
         ]
 
     def _to_event(self, activity: Activity) -> CalendarEvent:
+        unit = get_distance_unit(self._hass, self._entry)
         # as_local on a naive datetime just attaches the local tzinfo without
         # converting — correct here since Activity.start is already the
         # source's own local wall-clock time (see e.g.
@@ -235,13 +256,13 @@ class ActivityTypeCalendar(CalendarEntity):
         return CalendarEvent(
             start=start,
             end=end,
-            summary=_build_summary(activity),
-            description=_build_description(activity),
+            summary=_build_summary(activity, unit),
+            description=_build_description(activity, unit),
             uid=activity.source_id,
         )
 
 
-def _build_summary(activity: Activity) -> str:
+def _build_summary(activity: Activity, unit: str) -> str:
     # HA's CalendarEvent has no attributes bag (only summary/description/
     # location, all plain text — see homeassistant.components.calendar), so
     # key stats are packed into the summary itself rather than left buried in
@@ -249,9 +270,9 @@ def _build_summary(activity: Activity) -> str:
     # is implied by which calendar this is, so it's left out here.
     parts = [activity.name] if activity.name else []
     if activity.distance_meters:
-        parts.append(f"{activity.distance_meters / 1000:.2f} km")
+        parts.append(format_distance(activity.distance_meters, unit))
     if activity.distance_meters and activity.duration_seconds:
-        avg_pace = _format_pace(activity.duration_seconds / (activity.distance_meters / 1000))
+        avg_pace = format_pace(activity.duration_seconds / (activity.distance_meters / 1000), unit)
         if avg_pace:
             parts.append(avg_pace)
     if not parts:

@@ -323,6 +323,34 @@ Setting up the data (make sure all fields are `Text`)
   sensor — its history arrives directly via the Shortcut rather than a
   paced background job, so there's no progress to report.
 
+## Kilometres or miles
+
+Open **Configure** on a source and set **Distance units**:
+
+- **Automatic** (the default) follows Home Assistant's own unit system:
+  miles for US customary, kilometres for metric.
+- **Kilometres** or **Miles** always uses that unit. Pick Miles if you run
+  Home Assistant in metric but think in miles.
+
+It's set per source, and applies to:
+
+- The distance sensors. To change just one, open the sensor's settings and
+  pick a **Unit of measurement**; that always wins over this option.
+- Distance and pace in the calendars, e.g. `3.11 mi` and `8:03/mi`.
+- The Coros threshold pace sensor.
+
+Some things don't change:
+
+- **Splits** stay as your watch recorded them. If it laps every km, you'll see
+  km splits with the pace per mile. For mile splits, set your watch's auto lap
+  to one mile; that applies to new activities only.
+- **Statistics** (used by the Statistics Graph card) stay in km. To chart
+  miles, use the `distance_mi` metric of
+  [`get_monthly_totals`](#this-year-vs-last-year-month-by-month).
+- Sensor names such as `sensor.garmin_running_distance_km` keep the `_km`, so
+  existing dashboards keep working.
+- Elevation is always in metres.
+
 ## Letting an AI assistant query your data (MCP)
 
 This integration doesn't ship its own MCP server — it doesn't need to. Home
@@ -482,7 +510,7 @@ action: ha_workouts.get_monthly_totals
 data:
   source: garmin            # garmin, strava, coros or apple_health
   activity_type: running
-  metric: distance_km       # distance_km, duration_minutes, calories or activity_count
+  metric: distance_km       # distance_km, distance_mi, duration_minutes, calories or activity_count
   years: [2025, 2026]       # optional, defaults to last year and this year
 ```
 
