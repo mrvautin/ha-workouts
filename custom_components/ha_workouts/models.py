@@ -68,6 +68,36 @@ class HeartRateSample:
 
 
 @dataclass(slots=True)
+class StreamSample:
+    """One recorded moment of an activity. Fetched on demand, never stored.
+
+    None means the device recorded no value for that metric at that moment.
+    """
+
+    #: Seconds since recording started, including any paused time.
+    elapsed_seconds: int
+    heart_rate: int | None = None
+    #: Cumulative, in metres. Starts again at each leg of a multisport activity.
+    distance: float | None = None
+    #: Metres per second.
+    speed: float | None = None
+    #: Metres above sea level.
+    altitude: float | None = None
+    #: Watts.
+    power: int | None = None
+    #: In ActivityStreams.cadence_unit.
+    cadence: float | None = None
+
+
+@dataclass(slots=True)
+class ActivityStreams:
+    samples: list[StreamSample]
+    #: "spm" (steps per minute) on foot or "rpm" otherwise. Says both for a
+    #: multisport activity that mixes the two.
+    cadence_unit: str
+
+
+@dataclass(slots=True)
 class Activity:
     """A single logged workout/activity, normalized across sources."""
 

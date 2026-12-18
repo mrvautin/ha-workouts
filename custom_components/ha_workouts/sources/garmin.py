@@ -64,6 +64,7 @@ import asyncio
 import io
 import logging
 import zipfile
+from collections.abc import Callable
 from datetime import date, datetime
 from typing import Any
 
@@ -72,7 +73,16 @@ import fitdecode
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
-from ..models import Activity, ActivitySplit, ActivityType, DailySummary, HeartRateSample, WorkoutData
+from ..models import (
+    Activity,
+    ActivitySplit,
+    ActivityStreams,
+    ActivityType,
+    DailySummary,
+    HeartRateSample,
+    StreamSample,
+    WorkoutData,
+)
 from .base import (
     WorkoutSource,
     WorkoutSourceAuthError,
@@ -171,44 +181,102 @@ def _unzip_fit(fit_zip_bytes: bytes) -> bytes | None:
         return None
 
 
-def _parse_heart_rate_from_fit(fit_zip_bytes: bytes) -> list[HeartRateSample]:
-    """Every heart-rate reading in a downloaded .FIT file's `record` messages.
+#: Sports whose FIT cadence counts strides, which are two steps each.
+#: "transition" is the time between two legs of a multisport activity.
+_ON_FOOT_SPORTS = {"running", "walking", "hiking", "transition"}
+
+
+def _convert_cadence(
+    samples: list[StreamSample],
+    timestamps: list[datetime],
+    legs: list[tuple[datetime, str | None]],
+    sport: str | None,
+) -> str:
+    """Turn strides into steps wherever the sport was on foot; return the unit.
+
+    legs is (start, sport) for each session: one normally, several for a
+    multisport activity. sport is the fallback for a file without any.
+    """
+    legs = sorted(legs, key=lambda leg: leg[0])
+    units = set()
+    for sample, timestamp in zip(samples, timestamps, strict=True):
+        if sample.cadence is None:
+            continue
+        current = legs[0][1] if legs else sport
+        for start, leg_sport in legs:
+            if start <= timestamp:
+                current = leg_sport
+        on_foot = current in _ON_FOOT_SPORTS
+        sample.cadence = round(sample.cadence * (2 if on_foot else 1), 1)
+        units.add("spm" if on_foot else "rpm")
+    return units.pop() if len(units) == 1 else "spm on foot, otherwise rpm"
+
+
+def _parse_streams_from_fit(fit_zip_bytes: bytes) -> ActivityStreams:
+    """Every `record` message in a downloaded .FIT file. Position is left out.
 
     Unlike _parse_splits_from_fit, an unreadable file raises rather than
-    returning []: this backs an explicit user request, where "no heart rate
+    returning nothing: this backs an explicit user request, where "nothing
     recorded" would be the wrong answer.
     """
     fit_bytes = _unzip_fit(fit_zip_bytes)
     if fit_bytes is None:
         raise WorkoutSourceError("Garmin's download did not contain a FIT file")
 
-    samples: list[HeartRateSample] = []
-    started: datetime | None = None
+    samples: list[StreamSample] = []
+    timestamps: list[datetime] = []
+    sport: str | None = None
+    legs: list[tuple[datetime, str | None]] = []
     try:
         with fitdecode.FitReader(io.BytesIO(fit_bytes)) as fit:
             for frame in fit:
-                if not (
-                    isinstance(frame, fitdecode.FitDataMessage) and frame.name == "record"
-                ):
+                if not isinstance(frame, fitdecode.FitDataMessage):
+                    continue
+                if frame.name == "sport":
+                    sport = sport or _fit_field(frame, "sport")
+                if frame.name == "session":
+                    start = _fit_field(frame, "start_time")
+                    if isinstance(start, datetime):
+                        legs.append((start, _fit_field(frame, "sport")))
+                if frame.name != "record":
                     continue
                 timestamp = _fit_field(frame, "timestamp")
                 if not isinstance(timestamp, datetime):
                     continue
-                # Set from the first record even if it has no heart rate, so a
-                # sensor that connects late doesn't shift every later sample.
-                if started is None:
-                    started = timestamp
-                heart_rate = _fit_field(frame, "heart_rate")
-                if heart_rate:
-                    samples.append(
-                        HeartRateSample(
-                            elapsed_seconds=int((timestamp - started).total_seconds()),
-                            heart_rate=heart_rate,
-                        )
+                timestamps.append(timestamp)
+                cadence = _fit_field(frame, "cadence")
+                if cadence is not None:
+                    cadence += _fit_field(frame, "fractional_cadence") or 0
+                samples.append(
+                    StreamSample(
+                        # From the first record even if it has no readings, so a
+                        # sensor that connects late doesn't shift later samples.
+                        elapsed_seconds=int((timestamp - timestamps[0]).total_seconds()),
+                        # 0 means no contact, not a reading.
+                        heart_rate=_fit_field(frame, "heart_rate") or None,
+                        distance=_rounded(_fit_field(frame, "distance"), 2),
+                        speed=_rounded(_first_fit_field(frame, "enhanced_speed", "speed"), 3),
+                        altitude=_rounded(
+                            _first_fit_field(frame, "enhanced_altitude", "altitude"), 1
+                        ),
+                        power=_fit_field(frame, "power"),
+                        cadence=cadence,
                     )
+                )
     except fitdecode.FitError as err:
         raise WorkoutSourceError(f"Could not read the activity's FIT file: {err}") from err
-    return samples
+
+    # Only now, since sessions come at the end of the file.
+    return ActivityStreams(samples, _convert_cadence(samples, timestamps, legs, sport))
+
+
+def _parse_heart_rate_from_fit(fit_zip_bytes: bytes) -> list[HeartRateSample]:
+    """Every heart-rate reading in a downloaded .FIT file."""
+    return [
+        HeartRateSample(sample.elapsed_seconds, sample.heart_rate)
+        for sample in _parse_streams_from_fit(fit_zip_bytes).samples
+        if sample.heart_rate is not None
+    ]
 
 
 def _parse_splits_from_fit(fit_zip_bytes: bytes) -> list[ActivitySplit]:
@@ -306,6 +374,21 @@ def _fit_field(frame: Any, field_name: str) -> Any:
         return frame.get_value(field_name)
     except KeyError:
         return None
+
+
+def _rounded(value: float | None, digits: int) -> float | None:
+    """Drop floating-point noise, at the precision FIT stores the field in."""
+    return None if value is None else round(value, digits)
+
+
+def _first_fit_field(frame: Any, *field_names: str) -> Any:
+    """The first of these fields with a value. Newer devices write "enhanced_"
+    fields in place of the originals, or alongside them.
+    """
+    for field_name in field_names:
+        if (value := _fit_field(frame, field_name)) is not None:
+            return value
+    return None
 
 
 def _parse_garmin_datetime(value: str | None) -> datetime:
@@ -559,10 +642,19 @@ class GarminSource(WorkoutSource):
 
         Empty if the activity was recorded without heart rate.
         """
+        return await self._async_parse_recording(source_id, _parse_heart_rate_from_fit)
+
+    async def async_fetch_streams(self, source_id: str) -> ActivityStreams:
+        """Download one activity's .FIT file and return everything recorded in it."""
+        return await self._async_parse_recording(source_id, _parse_streams_from_fit)
+
+    async def _async_parse_recording[T](
+        self, source_id: str, parse: Callable[[bytes], T]
+    ) -> T:
         fit_zip_bytes = await self._download_fit(source_id)
         if fit_zip_bytes is None:
             raise WorkoutSourceError("Garmin has no original file for this activity")
-        return await self._hass.async_add_executor_job(_parse_heart_rate_from_fit, fit_zip_bytes)
+        return await self._hass.async_add_executor_job(parse, fit_zip_bytes)
 
     async def async_fetch_activities_range(
         self, start_day: date, end_day: date

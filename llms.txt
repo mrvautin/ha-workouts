@@ -31,8 +31,9 @@ it is an integration that connects existing fitness-tracking accounts
   battery, stress.
 - Tracks all-time personal bests (fastest 1K/5K/10K/half marathon/marathon
   split ever recorded) for Garmin.
-- Provides actions to list stored activities and, for Garmin, fetch the
-  heart rate recorded during one activity on demand.
+- Provides actions to list stored activities and, for Garmin, fetch what
+  was recorded during one activity on demand (heart rate, speed, power, cadence,
+  altitude).
 - Works with Home Assistant's built-in Model Context Protocol (MCP) Server
   integration, so any of its sensors can be exposed to an MCP-capable AI
   assistant (e.g. Claude) for natural-language queries about a user's

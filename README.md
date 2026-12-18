@@ -476,6 +476,42 @@ samples:
   the response small.
 - Only administrators can call it. Automations can too.
 
+### Speed, power and more during an activity (Garmin only)
+
+`ha_workouts.get_activity_streams` works the same way, with the same limits,
+but returns several metrics lined up in time:
+
+```yaml
+action: ha_workouts.get_activity_streams
+data:
+  activity_id: "12345678901"  # from get_activities
+  metrics: [heart_rate, speed, power]  # optional, defaults to all of them
+  start_seconds: 600          # optional, as above
+  end_seconds: 900            # optional, as above
+  min_spacing_seconds: 10     # optional, as above
+```
+
+The metrics are `heart_rate`, `distance`, `speed`, `altitude`, `power` and
+`cadence`. `fields` gives the order of the values in each sample:
+
+```yaml
+fields: [elapsed_seconds, heart_rate, speed]
+units: {elapsed_seconds: s, heart_rate: bpm, speed: m/s}
+not_recorded: [power]
+samples:
+  - [600, 148, 3.21]
+  - [610, null, 3.25]
+  - [620, 153, 3.19]
+```
+
+- `null` means your watch recorded no value at that moment. Metrics it never
+  recorded are listed in `not_recorded` instead.
+- `distance` is the total so far, starting again at each leg of a multisport
+  activity. Units are always metric.
+- `cadence` is steps per minute (`spm`) for running, walking and hiking, and
+  `rpm` for everything else. A multisport activity can have both.
+- Location is never returned.
+
 ## Charting your data
 
 Most charts below use Home Assistant's built-in **Statistics Graph** and

@@ -114,3 +114,48 @@ get_activity_heart_rate:
           max: 3600
           mode: box
           unit_of_measurement: s
+
+get_activity_streams:
+  fields:
+    activity_id:
+      required: true
+      example: "12345678901"
+      selector:
+        text:
+    metrics:
+      example: "[heart_rate, power]"
+      selector:
+        select:
+          multiple: true
+          translation_key: stream_metric
+          options:
+            - heart_rate
+            - distance
+            - speed
+            - altitude
+            - power
+            - cadence
+    start_seconds:
+      default: 0
+      selector:
+        number:
+          min: 0
+          max: 604800
+          mode: box
+          unit_of_measurement: s
+    end_seconds:
+      example: 1800
+      selector:
+        number:
+          min: 0
+          max: 604800
+          mode: box
+          unit_of_measurement: s
+    min_spacing_seconds:
+      default: 10
+      selector:
+        number:
+          min: 0
+          max: 3600
+          mode: box
+          unit_of_measurement: s
