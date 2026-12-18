@@ -22,13 +22,13 @@ from homeassistant.core import (
     SupportsResponse,
     callback,
 )
-from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import config_entry_oauth2_flow
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.typing import ConfigType
 from homeassistant.util import dt as dt_util
 
+from .activity_actions import async_register_activity_actions, get_loaded_entry
 from .const import (
     CONF_COROS_MCP_ACCESS_TOKEN,
     CONF_COROS_MCP_CLIENT_ID,
@@ -131,13 +131,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
 
     async def _handle_get_monthly_totals(call: ServiceCall) -> ServiceResponse:
         source = call.data["source"]
-        if not any(
-            entry.data.get(CONF_SOURCE_TYPE) == source
-            for entry in hass.config_entries.async_loaded_entries(DOMAIN)
-        ):
-            raise ServiceValidationError(
-                f"No loaded ha_workouts entry for source '{source}'"
-            )
+        get_loaded_entry(hass, source)
         today = dt_util.now().date()
         years = call.data.get("years") or [today.year - 1, today.year]
         metric = call.data["metric"]
@@ -160,6 +154,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         schema=GET_MONTHLY_TOTALS_SCHEMA,
         supports_response=SupportsResponse.ONLY,
     )
+    async_register_activity_actions(hass)
     return True
 
 

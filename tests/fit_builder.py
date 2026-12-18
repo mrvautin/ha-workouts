@@ -2,11 +2,11 @@
 
 Real activity files can't be committed (they're personal data), so this writes
 the minimum valid FIT binary: a 14-byte header, one definition message and
-one data message per lap, and the trailing CRC. fitdecode verifies the CRC, so
+one data message per lap or record, and the trailing CRC. fitdecode verifies the CRC, so
 a bug here shows up as a FitError rather than silently wrong values.
 
-Only `lap` messages are supported, with the fields sources/garmin.py's
-_parse_splits_from_fit reads. Values are given in real units (metres, seconds)
+Only `lap` and `record` messages are supported, with the fields
+sources/garmin.py's FIT parsers read. Values are given in real units (metres, seconds)
 and scaled to FIT's stored integers here.
 """
 from __future__ import annotations
@@ -21,6 +21,7 @@ _CRC_TABLE = (
 )
 
 _LAP_GLOBAL_NUM = 19
+_RECORD_GLOBAL_NUM = 20
 _SPORTS = {"running": 1, "cycling": 2}
 
 # name: (field number, struct format, FIT base type, scale)
@@ -38,6 +39,11 @@ _LAP_FIELDS = {
     "avg_stance_time": (79, "H", 0x84, 10),
 }
 
+_RECORD_FIELDS = {
+    "timestamp": (253, "I", 0x86, 1),  # seconds since the FIT epoch
+    "heart_rate": (3, "B", 0x02, 1),  # 255 means "no reading"
+}
+
 
 def _crc(data: bytes) -> int:
     crc = 0
@@ -49,23 +55,25 @@ def _crc(data: bytes) -> int:
     return crc
 
 
-def build_fit(laps: list[dict]) -> bytes:
-    """A raw .fit file with one lap message per dict in laps."""
-    records = b""
-    for lap in laps:
-        names = list(lap)
-        definition = struct.pack("<BBBHB", 0x40, 0, 0, _LAP_GLOBAL_NUM, len(names))
+def build_fit(laps: list[dict], records: list[dict] | None = None) -> bytes:
+    """A raw .fit file with one message per dict in records, then laps."""
+    body = b""
+    messages = [(_RECORD_GLOBAL_NUM, _RECORD_FIELDS, r) for r in records or []]
+    messages += [(_LAP_GLOBAL_NUM, _LAP_FIELDS, lap) for lap in laps]
+    for global_num, fields, message in messages:
+        names = list(message)
+        definition = struct.pack("<BBBHB", 0x40, 0, 0, global_num, len(names))
         values = b"\x00"  # data message header, local type 0
         for name in names:
-            number, fmt, base_type, scale = _LAP_FIELDS[name]
+            number, fmt, base_type, scale = fields[name]
             definition += struct.pack("<BBB", number, struct.calcsize(fmt), base_type)
-            value = _SPORTS[lap[name]] if name == "sport" else round(lap[name] * scale)
+            value = _SPORTS[message[name]] if name == "sport" else round(message[name] * scale)
             values += struct.pack("<" + fmt, value)
-        records += definition + values
+        body += definition + values
 
-    header = struct.pack("<BBHI4s", 14, 0x20, 2132, len(records), b".FIT")
+    header = struct.pack("<BBHI4s", 14, 0x20, 2132, len(body), b".FIT")
     header += struct.pack("<H", _crc(header))
-    body = header + records
+    body = header + body
     return body + struct.pack("<H", _crc(body))
 
 

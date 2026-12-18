@@ -72,7 +72,7 @@ import fitdecode
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
-from ..models import Activity, ActivitySplit, ActivityType, DailySummary, WorkoutData
+from ..models import Activity, ActivitySplit, ActivityType, DailySummary, HeartRateSample, WorkoutData
 from .base import (
     WorkoutSource,
     WorkoutSourceAuthError,
@@ -161,6 +161,56 @@ def _parse_hr_time_in_zones(item: dict[str, Any]) -> list[float] | None:
     return [float(value or 0.0) for value in zones]
 
 
+def _unzip_fit(fit_zip_bytes: bytes) -> bytes | None:
+    """The first .fit file in a downloaded archive, or None if there isn't one."""
+    try:
+        with zipfile.ZipFile(io.BytesIO(fit_zip_bytes)) as zf:
+            fit_names = [n for n in zf.namelist() if n.lower().endswith(".fit")]
+            return zf.read(fit_names[0]) if fit_names else None
+    except zipfile.BadZipFile:
+        return None
+
+
+def _parse_heart_rate_from_fit(fit_zip_bytes: bytes) -> list[HeartRateSample]:
+    """Every heart-rate reading in a downloaded .FIT file's `record` messages.
+
+    Unlike _parse_splits_from_fit, an unreadable file raises rather than
+    returning []: this backs an explicit user request, where "no heart rate
+    recorded" would be the wrong answer.
+    """
+    fit_bytes = _unzip_fit(fit_zip_bytes)
+    if fit_bytes is None:
+        raise WorkoutSourceError("Garmin's download did not contain a FIT file")
+
+    samples: list[HeartRateSample] = []
+    started: datetime | None = None
+    try:
+        with fitdecode.FitReader(io.BytesIO(fit_bytes)) as fit:
+            for frame in fit:
+                if not (
+                    isinstance(frame, fitdecode.FitDataMessage) and frame.name == "record"
+                ):
+                    continue
+                timestamp = _fit_field(frame, "timestamp")
+                if not isinstance(timestamp, datetime):
+                    continue
+                # Set from the first record even if it has no heart rate, so a
+                # sensor that connects late doesn't shift every later sample.
+                if started is None:
+                    started = timestamp
+                heart_rate = _fit_field(frame, "heart_rate")
+                if heart_rate:
+                    samples.append(
+                        HeartRateSample(
+                            elapsed_seconds=int((timestamp - started).total_seconds()),
+                            heart_rate=heart_rate,
+                        )
+                    )
+    except fitdecode.FitError as err:
+        raise WorkoutSourceError(f"Could not read the activity's FIT file: {err}") from err
+    return samples
+
+
 def _parse_splits_from_fit(fit_zip_bytes: bytes) -> list[ActivitySplit]:
     """Parse per-km/mile auto-lap splits out of a downloaded .FIT file's
     `lap` messages — see module docstring for why this, rather than any
@@ -192,13 +242,8 @@ def _parse_splits_from_fit(fit_zip_bytes: bytes) -> list[ActivitySplit]:
     principle vary per lap, though that's not a case this integration
     otherwise handles specially.
     """
-    try:
-        with zipfile.ZipFile(io.BytesIO(fit_zip_bytes)) as zf:
-            fit_names = [n for n in zf.namelist() if n.lower().endswith(".fit")]
-            if not fit_names:
-                return []
-            fit_bytes = zf.read(fit_names[0])
-    except zipfile.BadZipFile:
+    fit_bytes = _unzip_fit(fit_zip_bytes)
+    if fit_bytes is None:
         return []
 
     splits: list[ActivitySplit] = []
@@ -508,6 +553,16 @@ class GarminSource(WorkoutSource):
         # new activity, and once per activity during the splits backfill, so
         # it needs to run off the event loop rather than inline.
         return await self._hass.async_add_executor_job(_parse_splits_from_fit, fit_zip_bytes)
+
+    async def async_fetch_heart_rate(self, source_id: str) -> list[HeartRateSample]:
+        """Download one activity's .FIT file and return its heart-rate readings.
+
+        Empty if the activity was recorded without heart rate.
+        """
+        fit_zip_bytes = await self._download_fit(source_id)
+        if fit_zip_bytes is None:
+            raise WorkoutSourceError("Garmin has no original file for this activity")
+        return await self._hass.async_add_executor_job(_parse_heart_rate_from_fit, fit_zip_bytes)
 
     async def async_fetch_activities_range(
         self, start_day: date, end_day: date

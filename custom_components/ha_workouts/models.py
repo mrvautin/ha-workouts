@@ -59,6 +59,15 @@ class ActivitySplit:
 
 
 @dataclass(slots=True)
+class HeartRateSample:
+    """One recorded heart-rate reading. Fetched on demand, never stored."""
+
+    #: Seconds since recording started, including any paused time.
+    elapsed_seconds: int
+    heart_rate: int
+
+
+@dataclass(slots=True)
 class Activity:
     """A single logged workout/activity, normalized across sources."""
 

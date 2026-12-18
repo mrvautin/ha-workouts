@@ -358,6 +358,76 @@ act on) any exposed `ha_workouts` entity like any other Home Assistant
 entity — no special handling needed on this integration's side, since it's
 just sensors like any other.
 
+To let an assistant use the actions below as well, wrap each one in a
+script that returns its response, give the script a clear description, and
+expose it the same way:
+
+```yaml
+alias: Get workout heart rate
+description: >-
+  Returns recorded heart rate for one Garmin activity as
+  [seconds into the activity, bpm] pairs. Needs an activity ID.
+fields:
+  activity_id:
+    description: The Garmin activity ID
+    required: true
+sequence:
+  - action: ha_workouts.get_activity_heart_rate
+    data:
+      activity_id: "{{ activity_id }}"
+    response_variable: result
+  - stop: Done
+    response_variable: result
+```
+
+## Looking up activities and heart rate
+
+### List activities
+
+`ha_workouts.get_activities` lists your stored activities with their IDs.
+It works for every source and makes no requests to them. Try it in
+**Developer Tools → Actions**:
+
+```yaml
+action: ha_workouts.get_activities
+data:
+  source: garmin            # garmin, strava, coros, apple_health or oura
+  activity_type: running    # optional, defaults to all
+  start_date: "2026-12-01"  # optional, defaults to 30 days before end_date
+  end_date: "2026-12-31"    # optional, defaults to today
+```
+
+### Heart rate during an activity (Garmin only)
+
+`ha_workouts.get_activity_heart_rate` returns the heart rate recorded during
+one activity:
+
+```yaml
+action: ha_workouts.get_activity_heart_rate
+data:
+  activity_id: "12345678901"  # from get_activities
+  start_seconds: 600          # optional, defaults to the start
+  end_seconds: 900            # optional, defaults to the end
+  min_spacing_seconds: 10     # optional, defaults to 10; 0 returns every sample
+```
+
+`samples` is a list of `[seconds, bpm]` pairs:
+
+```yaml
+samples:
+  - [600, 148]
+  - [610, 151]
+  - [620, 153]
+```
+
+- Seconds count from the start of the recording and include any paused time.
+- Samples are real readings, never averaged or filled in, so there are gaps
+  where your watch recorded none.
+- Each call downloads the activity from Garmin, and nothing is stored in Home
+  Assistant. For a long activity, use a time window or wider spacing to keep
+  the response small.
+- Only administrators can call it. Automations can too.
+
 ## Charting your data
 
 Most charts below use Home Assistant's built-in **Statistics Graph** and
