@@ -7,8 +7,6 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date
 
-from homeassistant.components.recorder import get_instance
-from homeassistant.components.recorder.statistics import get_last_statistics
 from homeassistant.components.sensor import (
     SensorDeviceClass,
     SensorEntity,
@@ -53,7 +51,9 @@ from .statistics_import import (
     async_backfill_activity_statistics,
     async_backfill_personal_bests,
     async_get_earliest_known_activity_day,
+    async_get_lifetime_total,
     async_refresh_activity_log,
+    async_sync_statistics_unit,
     entity_id_slug,
     statistic_id_slug,
 )
@@ -819,6 +819,14 @@ async def async_setup_entry(
         )
         _async_remove_stale_entities(hass, entry, current_unique_ids)
 
+    # Background task: see the statistics backfill's comment below. Doesn't have
+    # to finish first, as everything else follows the unit a series is stored in.
+    entry.async_create_background_task(
+        hass,
+        async_sync_statistics_unit(hass, entry_slug),
+        name=f"ha_workouts_{entry_slug}_statistics_unit",
+    )
+
     if entry.data.get(CONF_SOURCE_TYPE) == SOURCE_APPLE_HEALTH:
         # Apple Health has no historical archive to backfill from (see
         # sources/apple_health.py) — every range-fetch would just return empty
@@ -1109,20 +1117,10 @@ class CumulativeActivitySensor(DistanceUnitSensor):
         # resurrect an old, unrelated cumulative total from before the delete.
         # Statistics genuinely having nothing (a real first-ever boot for this
         # entity) is the only case where seeding at 0 is correct.
-        seeded = await self._async_seed_from_statistics()
+        seeded = await async_get_lifetime_total(self.hass, self._statistic_id)
         self._cumulative_total = seeded if seeded is not None else 0.0
         await super().async_added_to_hass()
         self._handle_coordinator_update()
-
-    async def _async_seed_from_statistics(self) -> float | None:
-        def _query() -> float | None:
-            rows = get_last_statistics(self.hass, 1, self._statistic_id, False, {"sum"})
-            series = rows.get(self._statistic_id)
-            if not series:
-                return None
-            return series[0]["sum"] or 0.0
-
-        return await get_instance(self.hass).async_add_executor_job(_query)
 
     @callback
     def _handle_coordinator_update(self) -> None:

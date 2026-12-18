@@ -151,14 +151,16 @@ def test_miles():
         name="Morning Run",
         distance_meters=5000.0,
         duration_seconds=1500.0,
-        splits=[_split(1), _split(2), _split(3, distance_meters=500.0)],
+        elevation_gain_meters=100.0,
+        splits=[_split(1, elevation_gain_meters=10.0), _split(2), _split(3, distance_meters=500.0)],
     )
     assert _build_summary(activity, "mi") == "Morning Run — 3.11 mi — 8:03/mi"
     text = _build_description(activity, "mi")
     assert "Distance: 3.11 mi" in text
     assert "Average pace: 8:03/mi" in text
     # The watch lapped every km, so the splits are still km.
-    assert "  km 1: 5:00, 8:03/mi" in text
+    assert "  km 1: 5:00, 8:03/mi · +33 ft" in text
+    assert "Elevation gain: 328 ft" in text
     assert "  km 3 (0.31 mi): 5:00" in text
 
 

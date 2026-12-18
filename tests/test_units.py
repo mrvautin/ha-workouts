@@ -63,7 +63,7 @@ async def entry(recorder_mock, hass):
     )
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
     return entry
 
 
@@ -78,7 +78,7 @@ async def _choose(hass, entry, label):
     await hass.config_entries.options.async_configure(
         flow["flow_id"], {CONF_WEEK_START_DAY: "Monday", CONF_DISTANCE_UNIT: label}
     )
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
 
 
 async def test_option_switches_existing_sensors_both_ways(hass, entry):
@@ -100,9 +100,9 @@ async def test_users_own_entity_unit_wins(hass, entry):
 
 async def test_automatic_follows_a_unit_system_change(hass, entry):
     await hass.config.async_update(unit_system="us_customary")
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
     await hass.config_entries.async_reload(entry.entry_id)
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
     assert _shown(hass) == (6.56, "mi")
 
 
@@ -117,4 +117,4 @@ async def test_threshold_pace_uses_the_unit(hass, entry):
     assert sensor.native_value == "4:45 /km"
     hass.config_entries.async_update_entry(entry, options={CONF_DISTANCE_UNIT: "mi"})
     assert sensor.native_value == "7:39 /mi"
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)

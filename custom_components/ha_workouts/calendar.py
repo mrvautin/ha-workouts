@@ -31,6 +31,7 @@ from .units import (
     METERS_PER_KM,
     METERS_PER_MILE,
     format_distance,
+    format_elevation,
     format_pace,
     get_distance_unit,
 )
@@ -106,7 +107,7 @@ def _build_description(activity: Activity, unit: str) -> str:
         _format_hr_zone_lines(activity.hr_time_in_zone_seconds, activity.duration_seconds)
     )
     if activity.elevation_gain_meters:
-        lines.append(f"Elevation gain: {activity.elevation_gain_meters:.0f} m")
+        lines.append(f"Elevation gain: {format_elevation(activity.elevation_gain_meters, unit)}")
 
     if activity.splits:
         lines.append("")
@@ -178,7 +179,7 @@ def _format_split_line(split: ActivitySplit, lap_name: str, unit: str) -> str:
     if split.avg_heart_rate:
         detail_parts.append(f"{split.avg_heart_rate:.0f} bpm")
     if split.elevation_gain_meters:
-        detail_parts.append(f"+{split.elevation_gain_meters:.0f} m")
+        detail_parts.append(f"+{format_elevation(split.elevation_gain_meters, unit)}")
     if split.avg_power_watts:
         detail_parts.append(f"{split.avg_power_watts:.0f} W")
     if split.avg_cadence:
