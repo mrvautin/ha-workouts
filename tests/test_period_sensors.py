@@ -97,3 +97,8 @@ async def test_monthly_totals(hass):
     assert result["2026"][:2] == [5.0, 0.0]
     # Months after the current one are None so charts stop at today.
     assert result["2026"][2:] == [None] * 10
+
+    miles = await async_get_monthly_totals(
+        hass, SLUG, ActivityType.RUNNING, "distance_mi", [2025], date(2026, 2, 15)
+    )
+    assert miles["2025"][2] == 4.66

@@ -33,6 +33,7 @@ get_monthly_totals:
           translation_key: metric
           options:
             - distance_km
+            - distance_mi
             - duration_minutes
             - calories
             - activity_count

@@ -25,6 +25,7 @@ from homeassistant.core import HomeAssistant
 
 from .activity_log import async_get_activities_in_range
 from .models import Activity, ActivityType
+from .units import METERS_PER_KM, METERS_PER_MILE
 
 
 @dataclass(slots=True)
@@ -35,6 +36,10 @@ class PeriodTotals:
     duration_minutes: float
     calories: float
     activity_count: int
+
+    @property
+    def distance_mi(self) -> float:
+        return self.distance_km * METERS_PER_KM / METERS_PER_MILE
 
 
 def _period_start(today: date, period: str, week_start_day: int) -> date:
@@ -83,6 +88,7 @@ async def async_get_period_totals(
 
 MONTHLY_METRICS: dict[str, str | None] = {
     "distance_km": "km",
+    "distance_mi": "mi",
     "duration_minutes": "min",
     "calories": "kcal",
     "activity_count": None,

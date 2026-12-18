@@ -76,9 +76,11 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections import defaultdict
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime, timedelta
 
-from homeassistant.components.recorder import get_instance
+from homeassistant.components.recorder import Recorder, get_instance
 from homeassistant.components.recorder.models import (
     StatisticData,
     StatisticMeanType,
@@ -87,8 +89,11 @@ from homeassistant.components.recorder.models import (
 from homeassistant.components.recorder.statistics import (
     async_add_external_statistics,
     get_last_statistics,
+    get_metadata,
     statistics_during_period,
 )
+from homeassistant.components.recorder.tasks import RecorderTask
+from homeassistant.const import UnitOfLength
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
@@ -112,6 +117,7 @@ from .personal_bests import (
     async_wipe_personal_bests_scanned_flag,
 )
 from .sources.base import WorkoutSource, WorkoutSourceRateLimitedError
+from .units import METERS_PER_KM, METERS_PER_MILE, get_source_distance_unit
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -216,6 +222,47 @@ def _lock_for(statistic_id: str) -> asyncio.Lock:
 # regardless of what caused it. Keyed by statistic_id (not shared across
 # metrics) since each metric's write is independent.
 _STORAGE_VERSION = 1
+
+
+class _WritesCommittedTask(RecorderTask):
+    """Runs once everything queued before it is committed.
+
+    The recorder has its own SynchronizeTask for this, but what it takes
+    differs between Home Assistant versions.
+    """
+
+    def __init__(self, done: asyncio.Event) -> None:
+        self._done = done
+
+    def run(self, instance: Recorder) -> None:
+        instance.hass.loop.call_soon_threadsafe(self._done.set)
+
+
+async def _async_wait_for_writes(hass: HomeAssistant) -> None:
+    """Wait until every statistics write queued so far is committed.
+
+    Not the recorder's own async_block_till_done: that returns straight away if
+    its queue is empty, even while the last write is still being committed.
+    """
+    done = asyncio.Event()
+    get_instance(hass).queue_task(_WritesCommittedTask(done))
+    await done.wait()
+
+
+@asynccontextmanager
+async def _locked_series(hass: HomeAssistant, statistic_id: str) -> AsyncIterator[None]:
+    """Hold _lock_for(statistic_id), with every earlier write already committed.
+
+    The wait matters if a previous holder was cancelled (e.g. the entry was
+    reloaded) after queueing a write but before it landed: reading the old
+    unit and then writing would leave a series that's part km, part miles.
+
+    Only for background work: the recorder commits nothing until Home Assistant
+    has finished starting, so waiting here during setup would block startup.
+    """
+    async with _lock_for(statistic_id):
+        await _async_wait_for_writes(hass)
+        yield
 
 
 def _applied_source_ids_store(hass: HomeAssistant, statistic_id: str) -> Store[list[str]]:
@@ -511,6 +558,7 @@ async def async_backfill_activity_statistics(
                 statistic_id = statistic_id_slug(entry_slug, activity_type, metric)
                 await _rewrite_metric_series(
                     hass,
+                    entry_slug,
                     statistic_id,
                     activity_type,
                     metric,
@@ -797,6 +845,9 @@ async def _range_fully_covered(
     return await get_instance(hass).async_add_executor_job(_query)
 
 
+#: More rows than any series can have (one per day).
+_ALL_ROWS = 1_000_000
+
 _METRIC_UNITS: dict[str, tuple[str, str | None]] = {
     "distance_km": ("km", "distance"),
     "duration_minutes": ("min", None),
@@ -804,10 +855,118 @@ _METRIC_UNITS: dict[str, tuple[str, str | None]] = {
 }
 
 
+def _stored_unit(hass: HomeAssistant, statistic_id: str) -> str | None:
+    """The unit this series is stored in, or None if it doesn't exist yet.
+
+    Blocking; run in the recorder's executor.
+    """
+    stored = get_metadata(hass, statistic_ids={statistic_id}).get(statistic_id)
+    return stored[1]["unit_of_measurement"] if stored else None
+
+
+def _last_rows(hass: HomeAssistant, count: int, statistic_id: str) -> list[tuple[date, float]]:
+    """The latest (day, sum) rows, newest first, with distances always in km.
+
+    Every read of a stored sum must go through here, since a distance series
+    may be stored in miles. Blocking; run in the recorder's executor.
+    """
+    unit = _stored_unit(hass, statistic_id)
+    while True:
+        rows = get_last_statistics(hass, count, statistic_id, False, {"sum"})
+        # Read again if a conversion landed between reading the unit and the rows.
+        if (unit_now := _stored_unit(hass, statistic_id)) == unit:
+            break
+        unit = unit_now
+    to_km = METERS_PER_MILE / METERS_PER_KM if unit == UnitOfLength.MILES else 1.0
+    return [
+        (dt_util.utc_from_timestamp(row["start"]).date(), (row["sum"] or 0.0) * to_km)
+        for row in rows.get(statistic_id, [])
+    ]
+
+
+def _write_rows(
+    hass: HomeAssistant,
+    statistic_id: str,
+    activity_type: ActivityType,
+    metric: str,
+    unit: str,
+    rows: list[tuple[date, float]],
+) -> None:
+    """Queue (day, sum) rows, with distances given in km, to be stored in `unit`.
+
+    `unit` must be the unit the series is already stored in, unless `rows`
+    covers all of it.
+    """
+    from_km = METERS_PER_KM / METERS_PER_MILE if unit == UnitOfLength.MILES else 1.0
+    async_add_external_statistics(
+        hass,
+        _build_metric_metadata(statistic_id, activity_type, metric, unit),
+        [
+            StatisticData(
+                # Noon avoids DST-boundary ambiguity when the recorder
+                # truncates to the hour.
+                start=datetime.combine(day, datetime.min.time(), tzinfo=UTC).replace(hour=12),
+                sum=total * from_km,
+                state=total * from_km,
+            )
+            for day, total in rows
+        ],
+    )
+
+
+async def _async_unit_for_write(
+    hass: HomeAssistant, entry_slug: str, statistic_id: str, metric: str
+) -> str:
+    """The unit to write part of a series in: whatever it's already stored in.
+
+    Only a new series uses the entry's option directly. Changing an existing
+    one is async_sync_statistics_unit's job, as it has to convert every row.
+    """
+    if metric != "distance_km":
+        return _METRIC_UNITS[metric][0]
+    stored = await get_instance(hass).async_add_executor_job(_stored_unit, hass, statistic_id)
+    return stored or get_source_distance_unit(hass, entry_slug)
+
+
+async def async_get_lifetime_total(hass: HomeAssistant, statistic_id: str) -> float | None:
+    """The latest stored sum (distances in km), or None if there isn't one.
+
+    Sensors call this while being added, so it must not use _locked_series.
+    """
+    rows = await get_instance(hass).async_add_executor_job(_last_rows, hass, 1, statistic_id)
+    return rows[0][1] if rows else None
+
+
+async def async_sync_statistics_unit(hass: HomeAssistant, entry_slug: str) -> None:
+    """Convert stored distance statistics to the entry's distance unit.
+
+    Charts read statistics directly and can't convert them, so the stored rows
+    have to change. Home Assistant's own unit converter only accepts statistics
+    it recorded itself, not imported ones. All of a series' rows and its unit
+    go in one import, which the recorder commits as one transaction.
+    """
+    unit = get_source_distance_unit(hass, entry_slug)
+    instance = get_instance(hass)
+    for activity_type in ActivityType:
+        if activity_type not in DISTANCE_ACTIVITY_TYPES:
+            continue
+        statistic_id = statistic_id_slug(entry_slug, activity_type, "distance_km")
+        async with _locked_series(hass, statistic_id):
+            stored = await instance.async_add_executor_job(_stored_unit, hass, statistic_id)
+            if stored is None or stored == unit:
+                continue
+            rows = await instance.async_add_executor_job(
+                _last_rows, hass, _ALL_ROWS, statistic_id
+            )
+            _write_rows(hass, statistic_id, activity_type, "distance_km", unit, rows)
+            await _async_wait_for_writes(hass)
+            _LOGGER.debug("Converted %d days of %s to %s", len(rows), statistic_id, unit)
+
+
 def _build_metric_metadata(
-    statistic_id: str, activity_type: ActivityType, metric: str
+    statistic_id: str, activity_type: ActivityType, metric: str, unit: str
 ) -> StatisticMetaData:
-    unit, unit_class = _METRIC_UNITS[metric]
+    unit_class = _METRIC_UNITS[metric][1]
     # Lead the name with the source (e.g. "Garmin running distance km"), so
     # each source's statistic can be told apart in the Statistics Graph
     # card's picker. statistic_id is always built by statistic_id_slug, so
@@ -821,7 +980,7 @@ def _build_metric_metadata(
         has_sum=True,
         name=(
             f"{source_name} {activity_type.value.replace('_', ' ')} "
-            f"{metric.replace('_', ' ')}"
+            f"{f'distance {unit}' if metric == 'distance_km' else metric.replace('_', ' ')}"
         ),
         source=DOMAIN,
         statistic_id=statistic_id,
@@ -832,6 +991,7 @@ def _build_metric_metadata(
 
 async def _rewrite_metric_series(
     hass: HomeAssistant,
+    entry_slug: str,
     statistic_id: str,
     activity_type: ActivityType,
     metric: str,
@@ -880,14 +1040,22 @@ async def _rewrite_metric_series(
     # today's total using the old, lower baseline, producing a negative
     # "change" for today. See async_apply_activity_deltas's own lock comment
     # for the analogous same-process bug this same lock already prevents.
-    async with _lock_for(statistic_id):
+    async with _locked_series(hass, statistic_id):
         await _rewrite_metric_series_locked(
-            hass, statistic_id, activity_type, metric, day_buckets, start_day, end_day
+            hass,
+            entry_slug,
+            statistic_id,
+            activity_type,
+            metric,
+            day_buckets,
+            start_day,
+            end_day,
         )
 
 
 async def _rewrite_metric_series_locked(
     hass: HomeAssistant,
+    entry_slug: str,
     statistic_id: str,
     activity_type: ActivityType,
     metric: str,
@@ -895,7 +1063,7 @@ async def _rewrite_metric_series_locked(
     start_day: date,
     end_day: date,
 ) -> None:
-    metadata = _build_metric_metadata(statistic_id, activity_type, metric)
+    unit = await _async_unit_for_write(hass, entry_slug, statistic_id, metric)
 
     def _query_baseline() -> float:
         # Deliberately NOT get_last_statistics(hass, 1, ...): that returns
@@ -922,12 +1090,9 @@ async def _rewrite_metric_series_locked(
         # start_day by its real noon-UTC timestamp's .date() — the same
         # safe technique used throughout this module.
         rows_needed = (end_day - start_day).days + 30
-        rows = get_last_statistics(hass, rows_needed, statistic_id, False, {"sum"})
-        series = rows.get(statistic_id, [])
-        # get_last_statistics returns newest-first.
-        for row in series:
-            if dt_util.utc_from_timestamp(row["start"]).date() < start_day:
-                return row["sum"] or 0.0
+        for day, total in _last_rows(hass, rows_needed, statistic_id):
+            if day < start_day:
+                return total
         return 0.0
 
     def _query_tail() -> dict[date, float]:
@@ -942,12 +1107,8 @@ async def _rewrite_metric_series_locked(
         # end_day's total moves past it. Re-stamping each tail day's own
         # contribution on top of the freshly rewritten running total keeps
         # the whole series monotonic across the rewrite boundary.
-        rows = get_last_statistics(hass, 30, statistic_id, False, {"sum"})
-        series = rows.get(statistic_id, [])
         return {
-            dt_util.utc_from_timestamp(row["start"]).date(): row["sum"] or 0.0
-            for row in series
-            if dt_util.utc_from_timestamp(row["start"]).date() > end_day
+            day: total for day, total in _last_rows(hass, 30, statistic_id) if day > end_day
         }
 
     baseline = await get_instance(hass).async_add_executor_job(_query_baseline)
@@ -958,16 +1119,12 @@ async def _rewrite_metric_series_locked(
     # daily/weekly/monthly bars as a pure diff between period sums, with no
     # awareness of last_reset, so a value that resets would produce large
     # spurious negative spikes there.
-    statistic_data: list[StatisticData] = []
+    new_rows: list[tuple[date, float]] = []
     running = baseline
     day = start_day
     while day <= end_day:
         running += _sum_metric(day_buckets.get(day, []), metric)
-        # Local noon avoids DST-boundary ambiguity when the recorder truncates to the hour.
-        bucket_start = datetime.combine(day, datetime.min.time(), tzinfo=UTC).replace(
-            hour=12
-        )
-        statistic_data.append(StatisticData(start=bucket_start, sum=running, state=running))
+        new_rows.append((day, running))
         day += timedelta(days=1)
 
     prior_tail_total = running
@@ -975,13 +1132,10 @@ async def _rewrite_metric_series_locked(
         prior_day_total = tail_by_day.get(tail_day - timedelta(days=1), prior_tail_total)
         tail_day_contribution = max(tail_by_day[tail_day] - prior_day_total, 0.0)
         running += tail_day_contribution
-        bucket_start = datetime.combine(
-            tail_day, datetime.min.time(), tzinfo=UTC
-        ).replace(hour=12)
-        statistic_data.append(StatisticData(start=bucket_start, sum=running, state=running))
+        new_rows.append((tail_day, running))
         prior_tail_total = tail_by_day[tail_day]
 
-    async_add_external_statistics(hass, metadata, statistic_data)
+    _write_rows(hass, statistic_id, activity_type, metric, unit, new_rows)
     # async_add_external_statistics only QUEUES the write on the recorder's
     # background thread — it returns immediately, before the row is actually
     # committed. This was a real, repeatedly-hit bug: the backfill task would
@@ -993,9 +1147,9 @@ async def _rewrite_metric_series_locked(
     # total from the backfill's correct value. Waiting for the recorder to
     # drain its queue here makes the write actually durable before this
     # function (and therefore the backfill task) reports completion.
-    await get_instance(hass).async_block_till_done()
+    await _async_wait_for_writes(hass)
     _LOGGER.debug(
-        "Rewrote %d days of statistics for %s", len(statistic_data), statistic_id
+        "Rewrote %d days of statistics for %s", len(new_rows), statistic_id
     )
 
 
@@ -1082,7 +1236,7 @@ async def async_apply_activity_deltas(
     # (e.g. from a coordinator listener firing more than once in quick
     # succession at startup) can't both read the same stale baseline and each
     # add their delta on top of it — a real, confirmed double-count bug.
-    async with _lock_for(statistic_id):
+    async with _locked_series(hass, statistic_id):
         store = _applied_source_ids_store(hass, statistic_id)
         already_applied: set[str] = set(await store.async_load() or [])
 
@@ -1119,11 +1273,9 @@ async def async_apply_activity_deltas(
             # write and every backfilled day. Same technique as
             # _rewrite_metric_series's _query_baseline, for the same reason.
             rows_needed = (today - earliest_day).days + 30
-            rows = get_last_statistics(hass, rows_needed, statistic_id, False, {"sum"})
-            series = rows.get(statistic_id, [])
-            for row in series:
-                if dt_util.utc_from_timestamp(row["start"]).date() < earliest_day:
-                    return row["sum"] or 0.0
+            for day, total in _last_rows(hass, rows_needed, statistic_id):
+                if day < earliest_day:
+                    return total
             return 0.0
 
         baseline = await get_instance(hass).async_add_executor_job(_query_baseline)
@@ -1137,8 +1289,8 @@ async def async_apply_activity_deltas(
             if activity.activity_type == activity_type:
                 activities_by_day.setdefault(activity.start.date(), []).append(activity)
 
-        metadata = _build_metric_metadata(statistic_id, activity_type, metric)
-        statistic_data: list[StatisticData] = []
+        unit = await _async_unit_for_write(hass, entry_slug, statistic_id, metric)
+        new_rows: list[tuple[date, float]] = []
         running = baseline
         day = earliest_day
         while day <= today:
@@ -1149,19 +1301,16 @@ async def async_apply_activity_deltas(
             # fully reflected by a previous call still needs its real total
             # here so the whole [earliest_day, today] tail stays correct.
             running += _sum_metric(activities_by_day.get(day, []), metric)
-            bucket_start = datetime.combine(
-                day, datetime.min.time(), tzinfo=UTC
-            ).replace(hour=12)
-            statistic_data.append(StatisticData(start=bucket_start, sum=running, state=running))
+            new_rows.append((day, running))
             day += timedelta(days=1)
 
-        async_add_external_statistics(hass, metadata, statistic_data)
+        _write_rows(hass, statistic_id, activity_type, metric, unit, new_rows)
         # See _rewrite_metric_series for why this wait matters:
         # async_add_external_statistics only queues the write, it doesn't
         # block until it's committed. Still inside the lock: the next waiting
         # call must not start its own read until this write has actually
         # landed, or it would read the same stale baseline anyway.
-        await get_instance(hass).async_block_till_done()
+        await _async_wait_for_writes(hass)
 
         # Record these source_ids as applied only now that the write has
         # actually landed — if this task were cancelled or HA crashed before
@@ -1201,16 +1350,12 @@ async def async_check_statistics_consistency(hass: HomeAssistant, entry_slug: st
     def _check() -> list[str]:
         problems: list[str] = []
         for statistic_id in statistic_ids:
-            rows = get_last_statistics(hass, 400, statistic_id, False, {"sum"})
-            series = rows.get(statistic_id, [])
-            # get_last_statistics returns newest-first.
             prev_sum: float | None = None
-            for row in reversed(series):
-                current = row["sum"] or 0.0
+            for day, current in reversed(_last_rows(hass, 400, statistic_id)):
                 if prev_sum is not None and current < prev_sum - 1e-6:
                     problems.append(
                         f"{statistic_id}: sum dropped from {prev_sum:.2f} to "
-                        f"{current:.2f} at {dt_util.utc_from_timestamp(row['start']).date()}"
+                        f"{current:.2f} at {day}"
                     )
                 prev_sum = current
         return problems

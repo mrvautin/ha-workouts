@@ -129,3 +129,16 @@ WEEK_START_DAY_OPTIONS: dict[str, int] = {
     "Sunday": 6,
 }
 DEFAULT_WEEK_START_DAY = 0  # Monday
+
+CONF_DISTANCE_UNIT = "distance_unit"
+
+#: "auto" follows Home Assistant's own unit system. The explicit choices exist
+#: because that isn't enough for everyone: UK users typically run Home
+#: Assistant in metric but think of running in miles. See units.py.
+DISTANCE_UNIT_AUTO = "auto"
+DISTANCE_UNIT_OPTIONS: dict[str, str] = {
+    "Automatic (follow Home Assistant)": DISTANCE_UNIT_AUTO,
+    "Kilometres": "km",
+    "Miles": "mi",
+}
+DEFAULT_DISTANCE_UNIT = DISTANCE_UNIT_AUTO
