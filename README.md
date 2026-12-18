@@ -309,12 +309,12 @@ Setting up the data (make sure all fields are `Text`)
   per activity type. Its chart history lives in a matching statistic (see
   [Charting your data](#charting-your-data)) — the cumulative value itself
   isn't meant to be read directly.
-- **Last activity**: name, type, duration of your most recent workout.
+- **Last activity**: name, type, duration of your most recent workout, however
+  long ago it was.
   Garmin also gets running-form, power, and training-load detail for the
   most recent activity: running/cycling cadence, power (average, max,
   normalized), vertical oscillation, ground contact time, aerobic/anaerobic
-  training effect, training load, and fastest 5K/10K split within the
-  activity.
+  training effect, and training load.
 - **History import status** (`..._history_import_status`, Garmin/Coros/Strava
   only): shows backfill progress (`idle` / `running` / `backing_off` /
   `complete` / `error`) and how far back it's reached — useful to watch

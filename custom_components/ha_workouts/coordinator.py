@@ -11,7 +11,7 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
-from .activity_log import async_record_activities
+from .activity_log import async_get_latest_activity, async_record_activities
 from .backfill_progress import BackfillProgress
 from .const import CONSISTENCY_CHECK_INTERVAL, DEFAULT_UPDATE_INTERVAL, DOMAIN
 from .models import WorkoutData
@@ -97,18 +97,6 @@ class WorkoutDataUpdateCoordinator(DataUpdateCoordinator[WorkoutData]):
                 raise UpdateFailed(f"Error communicating with {self.source.key}: {err}") from err
             self.async_mark_updated_now()
 
-        # Every "last activity" sensor (sensor.py's LAST_ACTIVITY_SENSORS/
-        # LAST_ACTIVITY_DETAIL_SENSORS) reads data.activities[-1] expecting
-        # it to be the most recently started activity — but no source's
-        # async_fetch is required to return activities in any particular
-        # order (confirmed: Garmin's activity-list API returns newest-first,
-        # the opposite of what [-1] needs), and a day with more than one
-        # activity makes this a real, user-hit bug otherwise (a 5K split
-        # sensor reporting an earlier run's time, not today's). Sorting
-        # here, once, right after fetch, is what makes [-1] actually mean
-        # "most recent" regardless of any individual source's response order.
-        data.activities.sort(key=lambda activity: activity.start)
-
         # Outside the request_lock/try block above: neither of these makes a
         # source API call (activity_log only writes to local storage; the
         # consistency check only reads already-stored statistics), so neither
@@ -119,6 +107,7 @@ class WorkoutDataUpdateCoordinator(DataUpdateCoordinator[WorkoutData]):
             await async_update_personal_bests(self.hass, self.source.key, data.activities)
             for listener in self.personal_best_update_listeners:
                 listener()
+        data.last_activity = await async_get_latest_activity(self.hass, self.source.key)
 
         now = dt_util.now()
         if now >= self._next_consistency_check:

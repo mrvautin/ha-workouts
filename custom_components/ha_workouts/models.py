@@ -239,6 +239,10 @@ class WorkoutData:
     """Full payload fetched by a source on each coordinator refresh."""
 
     activities: list[Activity] = field(default_factory=list)
+    #: The most recently started activity in the saved log, whatever day it was
+    #: on. Set by the coordinator, not by sources: their activities above only
+    #: cover the current poll, so they're empty on a rest day.
+    last_activity: Activity | None = None
     daily_summary: DailySummary | None = None
     body_composition: BodyComposition | None = None
     fitness_assessment: FitnessAssessment | None = None
