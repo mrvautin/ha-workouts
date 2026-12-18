@@ -285,7 +285,8 @@
         "garmin": "Garmin",
         "strava": "Strava",
         "coros": "Coros",
-        "apple_health": "Apple Health"
+        "apple_health": "Apple Health",
+        "oura": "Oura"
       }
     },
     "activity_type": {
@@ -329,6 +330,50 @@
         "years": {
           "name": "Years",
           "description": "List of years to return, e.g. [2025, 2026]. Up to 5. Defaults to last year and this year."
+        }
+      }
+    },
+    "get_activities": {
+      "name": "Get activities",
+      "description": "Lists stored activities in a date range, including the activity ID other actions need.",
+      "fields": {
+        "source": {
+          "name": "Source",
+          "description": "Which connected source's activities to list."
+        },
+        "activity_type": {
+          "name": "Activity type",
+          "description": "Only list this kind of activity. Defaults to all."
+        },
+        "start_date": {
+          "name": "Start date",
+          "description": "First day to include. Defaults to 30 days before the end date."
+        },
+        "end_date": {
+          "name": "End date",
+          "description": "Last day to include. Defaults to today."
+        }
+      }
+    },
+    "get_activity_heart_rate": {
+      "name": "Get activity heart rate",
+      "description": "Downloads one Garmin activity and returns its recorded heart rate over time. Nothing is stored. Administrators only.",
+      "fields": {
+        "activity_id": {
+          "name": "Activity ID",
+          "description": "The Garmin activity's ID, from the Get activities action."
+        },
+        "start_seconds": {
+          "name": "Start",
+          "description": "Only return samples from this many seconds into the activity."
+        },
+        "end_seconds": {
+          "name": "End",
+          "description": "Only return samples up to this many seconds into the activity. Defaults to the end."
+        },
+        "min_spacing_seconds": {
+          "name": "Minimum spacing",
+          "description": "Skip samples closer together than this. Use 0 for every recorded sample."
         }
       }
     }
