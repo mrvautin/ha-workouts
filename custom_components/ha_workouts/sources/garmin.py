@@ -518,9 +518,10 @@ class GarminSource(WorkoutSource):
             {"startDate": day_str, "endDate": day_str},
         )
         raw_hrv = await self._request(f"/hrv-service/hrv/{day_str}")
+        raw_sleep = await self._async_fetch_sleep(day_str)
 
         activities = [self._parse_activity(item) for item in raw_activities or []]
-        summary = self._parse_daily_summary(raw_summary, target_day, raw_hrv)
+        summary = self._parse_daily_summary(raw_summary, target_day, raw_hrv, raw_sleep)
 
         # Splits are one extra API call per activity — cheap here since a
         # single day's poll only ever returns a handful of new activities at
@@ -532,6 +533,20 @@ class GarminSource(WorkoutSource):
             activity.splits = await self.async_fetch_splits(activity.source_id)
 
         return WorkoutData(activities=activities, daily_summary=summary)
+
+    async def _async_fetch_sleep(self, day_str: str) -> dict[str, Any] | list[Any] | None:
+        """The sleep that ended on this day, or None if it couldn't be fetched.
+
+        A failure here must not cost the user every other sensor, so only
+        problems that affect all requests (auth, rate limiting) are raised.
+        """
+        try:
+            return await self._request("/sleep-service/sleep/dailySleep", {"date": day_str})
+        except WorkoutSourceRateLimitedError:
+            raise
+        except (WorkoutSourceError, TimeoutError) as err:
+            _LOGGER.debug("Could not fetch Garmin sleep for %s: %r", day_str, err)
+            return None
 
     async def async_fetch_splits(self, source_id: str) -> list[ActivitySplit]:
         """Fetch per-km/mile auto-lap splits for one activity.
@@ -631,6 +646,7 @@ class GarminSource(WorkoutSource):
         raw_summary: dict[str, Any] | list[Any],
         target_day: date,
         raw_hrv: dict[str, Any] | list[Any],
+        raw_sleep: dict[str, Any] | list[Any] | None = None,
     ) -> DailySummary:
         summary_days = raw_summary.get("data") if isinstance(raw_summary, dict) else None
         day_summary = (summary_days or [{}])[-1] if summary_days else {}
@@ -643,6 +659,11 @@ class GarminSource(WorkoutSource):
         hrv_last_night_avg, hrv_weekly_avg, hrv_status = _parse_hrv(
             raw_hrv if isinstance(raw_hrv, dict) else None
         )
+        sleep = raw_sleep if isinstance(raw_sleep, dict) else {}
+        # No sleep recorded: leave every value unknown rather than reporting 0.
+        if not sleep.get("sleepTimeSeconds"):
+            sleep = {}
+        overall_score = (sleep.get("sleepScores") or {}).get("overall") or {}
 
         return DailySummary(
             source=self.key,
@@ -657,6 +678,14 @@ class GarminSource(WorkoutSource):
             hrv_last_night_avg=hrv_last_night_avg,
             hrv_weekly_avg=hrv_weekly_avg,
             hrv_status=hrv_status,
+            sleep_seconds=sleep.get("sleepTimeSeconds"),
+            sleep_score=overall_score.get("value"),
+            deep_sleep_seconds=sleep.get("deepSleepSeconds"),
+            light_sleep_seconds=sleep.get("lightSleepSeconds"),
+            # A device that can't detect REM hasn't measured 0 minutes of it.
+            rem_sleep_seconds=(
+                None if sleep.get("deviceRemCapable") is False else sleep.get("remSleepSeconds")
+            ),
             # VO2max and Training Readiness have no equivalent in Garmin's
             # official Personal API — confirmed absent (see module
             # docstring). Left unset (None) rather than guessed at.

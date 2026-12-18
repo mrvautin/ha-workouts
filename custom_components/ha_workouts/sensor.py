@@ -519,6 +519,20 @@ LAST_ACTIVITY_DETAIL_SENSORS: tuple[WorkoutSensorDescription, ...] = (
 #: Source types whose API exposes device-level daily stats (steps, HR, etc.).
 SOURCES_WITH_DAILY_SUMMARY = {SOURCE_GARMIN}
 
+#: The sleep sensors Garmin shares with Oura.
+GARMIN_SLEEP_SENSORS = tuple(
+    description
+    for description in OURA_SENSORS
+    if description.key
+    in {
+        "sleep_score",
+        "sleep_duration",
+        "deep_sleep_duration",
+        "rem_sleep_duration",
+        "light_sleep_duration",
+    }
+)
+
 #: Source types whose API can populate DailySummary's HRV fields — a
 #: narrower set than SOURCES_WITH_DAILY_SUMMARY above, since Coros only ever
 #: populates those three fields, never the rest (steps, body battery, etc.).
@@ -725,6 +739,8 @@ async def async_setup_entry(
     # in SOURCES_WITH_HRV without being in SOURCES_WITH_DAILY_SUMMARY.
     if source_type in SOURCES_WITH_HRV:
         summary_descriptions = list(HRV_SENSORS) + summary_descriptions
+    if source_type == SOURCE_GARMIN:
+        summary_descriptions = list(GARMIN_SLEEP_SENSORS) + summary_descriptions
     if source_type in SOURCES_WITH_OURA:
         summary_descriptions = list(OURA_SENSORS) + summary_descriptions
     if source_type in SOURCES_WITH_ACTIVITY_DETAIL:
