@@ -264,7 +264,7 @@ COROS_MCP_SENSORS: tuple[WorkoutSensorDescription, ...] = (
     ),
     # VO2max, Running Performance, and the four race predictions are
     # deliberately NOT exposed as sensors: confirmed by directly calling
-    # queryFitnessAssessmentOverview against a real account (whose Coros
+    # queryEvoLab (section=overview) against a real account (whose Coros
     # phone app clearly shows all of these — VO2max, a Running Fitness
     # score, race predictions) that the MCP tool itself only ever returned
     # Threshold Pace, nothing else — a real gap in Coros's own API, not a

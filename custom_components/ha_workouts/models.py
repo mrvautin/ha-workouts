@@ -145,7 +145,7 @@ class DailySummary:
     #: "BALANCED"/"UNBALANCED"/"LOW" — kept as the source's raw string rather
     #: than normalized, since there's no other source to normalize against yet.
     hrv_status: str | None = None
-    #: 0-100, from Coros's own MCP querySleepData tool — a genuine numeric
+    #: 0-100, from Coros's own MCP querySleepOverview tool — a genuine numeric
     #: score, unlike hrv_status above which has no Coros equivalent.
     sleep_score: int | None = None
     #: Coros's own qualitative bucket, e.g. "Heavy training allowed" — kept
@@ -154,7 +154,7 @@ class DailySummary:
     recovery_level: str | None = None
     recovery_percent: int | None = None
     recovery_estimated_full_hours: float | None = None
-    #: Coros's own MCP queryTrainingLoadAssessment tool — short-term
+    #: Coros's own MCP queryEvoLab tool (section=trainingLoad) — short-term
     #: (roughly 7-day) and long-term (roughly 28-day) training load, and
     #: their ratio (ACWR-style; >1 means recent load is rising relative to
     #: the longer baseline). No Garmin equivalent field exists to share
@@ -191,7 +191,7 @@ class DailySummary:
 class FitnessAssessment:
     """A point-in-time fitness/race-readiness snapshot, normalized across
     sources — currently only produced by Coros's MCP
-    queryFitnessAssessmentOverview tool (see sources/coros_mcp.py).
+    queryEvoLab tool, section=overview (see sources/coros_mcp.py).
 
     Deliberately separate from DailySummary: unlike steps/HRV/sleep, which
     are genuinely per-day figures, these are Coros's current best estimate

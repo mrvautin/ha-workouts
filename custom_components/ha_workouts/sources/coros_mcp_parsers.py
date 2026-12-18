@@ -17,7 +17,7 @@ from ..models import DailySummary, FitnessAssessment
 
 # Matches "Label: 123" / "Label: 4:45" / "Label: 12.3%" style lines — the
 # consistent shape every Coros MCP tool response uses for its data points.
-_LABEL_RE = re.compile(r"^([A-Za-z][A-Za-z0-9 /\-]*?):\s*(.+)$")
+_LABEL_RE = re.compile(r"^([A-Za-z][A-Za-z0-9 /()\-]*?):\s*(.+)$")
 
 
 def _label_value_map(text: str) -> dict[str, str]:
@@ -66,12 +66,23 @@ def _parse_hms_to_seconds(value: str) -> float | None:
     return float(hours * 3600 + minutes * 60 + seconds)
 
 
+def _parse_hours_minutes_to_seconds(value: str | None) -> float | None:
+    """Parse a duration like "7h 57min", "8h" or "45 min" into seconds."""
+    if value is None:
+        return None
+    match = re.match(r"(?:(\d+)\s*h)?\s*(?:(\d+)\s*min)?", value)
+    if not match or not any(match.groups()):
+        return None
+    hours, minutes = (int(part or 0) for part in match.groups())
+    return float(hours * 3600 + minutes * 60)
+
+
 def parse_daily_health_data(source: str, day: date, text: str) -> DailySummary | None:
     """queryDailyHealthData: one or more "--- YYYYMMDD ---" day blocks, each
     followed by "Steps: N | Calories: N kcal | Exercise: N min" — returns
     the block matching `day`, or the most recent block if `day` isn't found
     (e.g. today's data hasn't synced from the watch yet, same as
-    querySleepData's own explicit "may not be synced" note).
+    querySleepOverview's own explicit "may not be synced" note).
     """
     day_str = day.strftime("%Y%m%d")
     blocks = re.split(r"^---\s*(\d{8})\s*---$", text, flags=re.MULTILINE)
@@ -92,10 +103,11 @@ def parse_daily_health_data(source: str, day: date, text: str) -> DailySummary |
 
 
 def parse_sleep_data(source: str, day: date, text: str) -> DailySummary | None:
-    """querySleepData: a "YYYY-MM-DD" date header per night, followed by
+    """querySleepOverview: a "YYYY-MM-DD" date header per night, followed by
     "Label: value" lines including a sleep score when present. Same
     most-recent-available fallback as parse_daily_health_data, since a
-    night's sleep can legitimately not be synced yet.
+    night's sleep can legitimately not be synced yet. Duration is the main
+    sleep only; Coros's separate "Daily Sleep" figure also counts naps.
     """
     day_str = day.isoformat()
     blocks = re.split(r"^(\d{4}-\d{2}-\d{2})$", text, flags=re.MULTILINE)
@@ -106,12 +118,11 @@ def parse_sleep_data(source: str, day: date, text: str) -> DailySummary | None:
     if body is None:
         return None
     values = _label_value_map(body)
-    sleep_minutes = _parse_int(values.get("Total Sleep") or values.get("Main Sleep"))
     return DailySummary(
         source=source,
         day=day,
         sleep_score=_parse_int(values.get("Sleep Score")),
-        sleep_seconds=(sleep_minutes * 60) if sleep_minutes is not None else None,
+        sleep_seconds=_parse_hours_minutes_to_seconds(values.get("Main Sleep (asleep)")),
     )
 
 
@@ -139,7 +150,7 @@ def parse_sleep_hrv(source: str, day: date, text: str) -> DailySummary | None:
 
 
 def parse_recovery_status(source: str, day: date, text: str) -> DailySummary | None:
-    """queryRecoveryStatus: "Recovery: N%", "Level: <text>",
+    """queryEvoLab (section=recovery): "Recovery: N%", "Level: <text>",
     "Estimated Full Recovery: Nh" — a single current snapshot, not
     per-day, so `day` is only used to stamp the returned DailySummary.
     """
@@ -159,7 +170,7 @@ def parse_recovery_status(source: str, day: date, text: str) -> DailySummary | N
 
 
 def parse_fitness_assessment(source: str, text: str) -> FitnessAssessment | None:
-    """queryFitnessAssessmentOverview: whichever of "VO2max", "Running
+    """queryEvoLab (section=overview): whichever of "VO2max", "Running
     Performance", "Threshold Pace", and the four race predictions Coros has
     enough training history to compute — confirmed on a real account that
     fields can be individually absent (e.g. only Threshold Pace present),
@@ -201,7 +212,7 @@ def _race_seconds(values: dict[str, str], label: str) -> float | None:
 
 
 def parse_training_load(source: str, day: date, text: str) -> DailySummary | None:
-    """queryTrainingLoadAssessment: a "YYYY-MM-DD" date header per day,
+    """queryEvoLab (section=trainingLoad): a "YYYY-MM-DD" date header per day,
     followed by "Comment: ...", "Short-Term Load: N", "Long-Term Load: N".
     Same most-recent-available fallback as the other per-day parsers.
     """
