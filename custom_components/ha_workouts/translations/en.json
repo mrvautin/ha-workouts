@@ -355,6 +355,10 @@
         "end_date": {
           "name": "End date",
           "description": "Last day to include. Defaults to today."
+        },
+        "include_details": {
+          "name": "Include details",
+          "description": "Also return everything else saved for each activity, such as splits, training load, time in heart rate zones, power and cadence. Use a short date range to keep the response small."
         }
       }
     },

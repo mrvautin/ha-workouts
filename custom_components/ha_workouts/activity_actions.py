@@ -1,11 +1,12 @@
 """Actions for looking up stored activities and their heart-rate samples.
 
-get_activities reads only the persisted activity log. get_activity_heart_rate
+get_activities reads only the persisted activity log, details included. get_activity_heart_rate
 downloads the activity's original file from Garmin each time it's called; the
 samples are returned to the caller and never stored.
 """
 from __future__ import annotations
 
+from dataclasses import asdict
 from datetime import timedelta
 
 import voluptuous as vol
@@ -47,6 +48,7 @@ GET_ACTIVITIES_SCHEMA = vol.Schema(
         vol.Optional("activity_type"): vol.In([t.value for t in ActivityType]),
         vol.Optional("start_date"): cv.date,
         vol.Optional("end_date"): cv.date,
+        vol.Optional("include_details", default=False): cv.boolean,
     }
 )
 
@@ -80,6 +82,26 @@ def _describe_activity(activity: Activity) -> dict:
         "distance_meters": activity.distance_meters,
         "avg_heart_rate": activity.avg_heart_rate,
         "max_heart_rate": activity.max_heart_rate,
+    }
+
+
+def _describe_activity_details(activity: Activity) -> dict:
+    """Everything saved for an activity, splits included. Never fetches anything.
+
+    A value the source doesn't report is None. splits is None when they haven't
+    been fetched, and [] when the activity has no laps.
+    """
+    details = asdict(activity)
+    # The caller already knows the source, and source_id is returned as id.
+    del details["source"], details["source_id"]
+    return {
+        **details,
+        **_describe_activity(activity),
+        # duration_seconds is moving time. Only splits record the total
+        # including stops, so there's no elapsed time without them.
+        "elapsed_seconds": (
+            activity.splits[-1].cumulative_elapsed_seconds if activity.splits else None
+        ),
     }
 
 
@@ -133,9 +155,12 @@ def async_register_activity_actions(hass: HomeAssistant) -> None:
             raise ServiceValidationError("start_date must not be after end_date")
         activity_type = call.data.get("activity_type")
         activities = await async_get_activities_in_range(hass, source, start, end)
+        describe = (
+            _describe_activity_details if call.data["include_details"] else _describe_activity
+        )
         return {
             "activities": [
-                _describe_activity(activity)
+                describe(activity)
                 for activity in activities
                 if activity_type is None or activity.activity_type == activity_type
             ]
