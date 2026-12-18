@@ -1148,7 +1148,10 @@ class CumulativeActivitySensor(DistanceUnitSensor):
                 self._cumulative_total += sum(
                     value for entries in deltas_by_day.values() for _, value in entries
                 )
-                self.hass.async_create_task(
+                # Background: startup waits for ordinary tasks, but this waits for
+                # the recorder, which writes nothing until startup has finished.
+                # On hass rather than the entry, so a reload can't cancel it.
+                self.hass.async_create_background_task(
                     async_apply_activity_deltas(
                         self.hass,
                         self.coordinator.source.key,
@@ -1156,7 +1159,8 @@ class CumulativeActivitySensor(DistanceUnitSensor):
                         self.entity_description.activity_type,
                         self.entity_description.metric,
                         deltas_by_day,
-                    )
+                    ),
+                    name=f"ha_workouts_statistics_{self._statistic_id}",
                 )
             self._counted_source_ids.update(a.source_id for a in new_activities)
         super()._handle_coordinator_update()

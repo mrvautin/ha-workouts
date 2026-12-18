@@ -9,7 +9,7 @@ from homeassistant.components.recorder.statistics import get_last_statistics, ge
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.ha_workouts import statistics_import
+from custom_components.ha_workouts import sensor, statistics_import
 from custom_components.ha_workouts.activity_log import async_save_activities
 from custom_components.ha_workouts.const import (
     CONF_DISTANCE_UNIT,
@@ -18,7 +18,7 @@ from custom_components.ha_workouts.const import (
     CONF_WEEK_START_DAY,
     DOMAIN,
 )
-from custom_components.ha_workouts.models import Activity, ActivityType
+from custom_components.ha_workouts.models import Activity, ActivityType, WorkoutData
 from custom_components.ha_workouts.statistics_import import (
     _async_wait_for_writes,
     _rewrite_metric_series,
@@ -241,3 +241,26 @@ async def test_choosing_miles_in_the_options_converts_the_charts(recorder_mock, 
     total = hass.states.get("sensor.apple_health_running_distance_km")
     assert total.attributes["unit_of_measurement"] == "mi"
     assert float(total.state) == pytest.approx(5 / KM_PER_MILE, abs=0.1)
+
+
+async def test_saving_a_workout_does_not_hold_up_startup(recorder_mock, hass, today, monkeypatch):
+    """Startup waits for normal tasks, and the recorder waits for startup."""
+    started, recorder_ready = asyncio.Event(), asyncio.Event()
+
+    async def _waits_for_recorder(*args):
+        started.set()
+        await recorder_ready.wait()
+
+    monkeypatch.setattr(sensor, "async_apply_activity_deltas", _waits_for_recorder)
+    entry = MockConfigEntry(
+        domain=DOMAIN, data={CONF_SOURCE_TYPE: "apple_health", CONF_WEBHOOK_ID: "hook"}
+    )
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    coordinator = hass.data[DOMAIN][entry.entry_id]
+    coordinator.async_set_updated_data(WorkoutData(activities=[_run(today, 5)]))
+    async with asyncio.timeout(5):
+        await started.wait()
+        await hass.async_block_till_done()
+    recorder_ready.set()
+    await hass.async_block_till_done(wait_background_tasks=True)
