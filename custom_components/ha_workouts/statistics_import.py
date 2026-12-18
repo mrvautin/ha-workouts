@@ -1065,6 +1065,8 @@ async def _rewrite_metric_series_locked(
 ) -> None:
     unit = await _async_unit_for_write(hass, entry_slug, statistic_id, metric)
 
+    rows_needed = (end_day - start_day).days + 30
+
     def _query_baseline() -> float:
         # Deliberately NOT get_last_statistics(hass, 1, ...): that returns
         # the single most recent row in the WHOLE table, which — critically
@@ -1089,13 +1091,12 @@ async def _rewrite_metric_series_locked(
         # backfill depth, then filter to the one immediately before
         # start_day by its real noon-UTC timestamp's .date() — the same
         # safe technique used throughout this module.
-        rows_needed = (end_day - start_day).days + 30
         for day, total in _last_rows(hass, rows_needed, statistic_id):
             if day < start_day:
                 return total
         return 0.0
 
-    def _query_tail() -> dict[date, float]:
+    def _query_tail() -> tuple[float, dict[date, float]]:
         # Rows the live poll (async_apply_activity_deltas) already wrote AFTER
         # end_day — typically just "today", since the backfill's end_day is
         # always yesterday. These were each stamped as (baseline-at-poll-time
@@ -1107,12 +1108,22 @@ async def _rewrite_metric_series_locked(
         # end_day's total moves past it. Re-stamping each tail day's own
         # contribution on top of the freshly rewritten running total keeps
         # the whole series monotonic across the rewrite boundary.
-        return {
-            day: total for day, total in _last_rows(hass, 30, statistic_id) if day > end_day
-        }
+        #
+        # Also returns the total the first tail row was stamped on top of, as
+        # it was before this rewrite. Measuring that row against the rewritten
+        # total instead would change its contribution by however much end_day's
+        # total moved.
+        tail: dict[date, float] = {}
+        for day, total in _last_rows(hass, rows_needed, statistic_id):
+            if day <= end_day:
+                return total, tail
+            tail[day] = total
+        return 0.0, tail
 
     baseline = await get_instance(hass).async_add_executor_job(_query_baseline)
-    tail_by_day = await get_instance(hass).async_add_executor_job(_query_tail)
+    prior_tail_total, tail_by_day = await get_instance(hass).async_add_executor_job(
+        _query_tail
+    )
 
     # sum must be a genuinely lifetime-cumulative running total (never resets) —
     # see module docstring for why: HA's Statistics Graph "Change" mode computes
@@ -1127,11 +1138,8 @@ async def _rewrite_metric_series_locked(
         new_rows.append((day, running))
         day += timedelta(days=1)
 
-    prior_tail_total = running
     for tail_day in sorted(tail_by_day):
-        prior_day_total = tail_by_day.get(tail_day - timedelta(days=1), prior_tail_total)
-        tail_day_contribution = max(tail_by_day[tail_day] - prior_day_total, 0.0)
-        running += tail_day_contribution
+        running += max(tail_by_day[tail_day] - prior_tail_total, 0.0)
         new_rows.append((tail_day, running))
         prior_tail_total = tail_by_day[tail_day]
 

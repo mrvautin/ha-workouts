@@ -152,6 +152,24 @@ async def test_new_activity_and_backfill_keep_a_miles_series_in_miles(
     assert "non-monotonic" not in caplog.text
 
 
+@pytest.mark.parametrize(
+    ("yesterday_km", "expected"),
+    [(8, [5, 11, 19, 29]), (5, [5, 11, 16, 26]), (7, [5, 11, 18, 28])],
+)
+async def test_backfill_changing_yesterday_keeps_todays_distance(
+    hass, entry, today, yesterday_km, expected
+):
+    await _add_todays_run(hass, today)
+    await _rewrite(hass, [_run(today - timedelta(days=1), yesterday_km)])
+    assert (await _stored(hass))[2] == pytest.approx(expected)
+
+
+async def test_backfill_before_the_first_saved_day(hass, entry, today):
+    # Nothing was stored before the 5, 6 and 7 km days, so all three are kept.
+    await _rewrite(hass, [_run(today - timedelta(days=4), 2)])
+    assert (await _stored(hass))[2] == pytest.approx([2, 7, 13, 20])
+
+
 async def test_partial_write_before_conversion_uses_the_stored_unit(hass, entry, today):
     # The option has changed but the conversion hasn't run yet.
     _set_unit(hass, entry, "mi")
