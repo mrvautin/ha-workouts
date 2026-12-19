@@ -42,6 +42,7 @@ from .models import Activity, ActivityType, SleepNight, WorkoutData
 from .period_sensors import PeriodTotals, async_get_period_totals
 from .personal_bests import DISTANCES as PERSONAL_BEST_DISTANCES
 from .personal_bests import async_get_personal_bests
+from .sleep_history import async_backfill_sleep
 from .statistics_import import (
     DISTANCE_ACTIVITY_TYPES,
     async_apply_activity_deltas,
@@ -1016,6 +1017,17 @@ async def async_setup_entry(
                     coordinator.request_lock,
                 ),
                 name=f"ha_workouts_{entry_slug}_splits_backfill",
+            )
+            entry.async_create_background_task(
+                hass,
+                async_backfill_sleep(
+                    hass,
+                    entry_slug,
+                    coordinator.source,
+                    backfill_days,
+                    coordinator.request_lock,
+                ),
+                name=f"ha_workouts_{entry_slug}_sleep_backfill",
             )
         if source_type in SOURCES_WITH_ACTIVITY_DETAIL:
             # One-time (per source, until a full wipe) history scan feeding

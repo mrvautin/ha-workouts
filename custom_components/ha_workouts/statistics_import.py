@@ -116,6 +116,7 @@ from .personal_bests import (
     async_wipe_personal_bests,
     async_wipe_personal_bests_scanned_flag,
 )
+from .sleep_history import async_wipe_sleep_history, sleep_statistic_ids
 from .sources.base import WorkoutSource, WorkoutSourceRateLimitedError
 from .units import METERS_PER_KM, METERS_PER_MILE, get_source_distance_unit
 
@@ -359,7 +360,7 @@ async def async_wipe_source_data(
         statistic_id_slug(entry_slug, activity_type, metric)
         for activity_type in ActivityType
         for metric in _metrics_for(activity_type)
-    ] + list(entity_ids)
+    ] + sleep_statistic_ids(entry_slug) + list(entity_ids)
 
     # NOT get_instance(hass).async_add_executor_job(lambda: clear_statistics(...)):
     # the recorder's statistics tables may only be touched from the recorder's
@@ -385,6 +386,7 @@ async def async_wipe_source_data(
         await _applied_source_ids_store(hass, statistic_id).async_remove()
     await _earliest_known_activity_day_store(hass, entry_slug).async_remove()
     await async_wipe_activity_log(hass, entry_slug)
+    await async_wipe_sleep_history(hass, entry_slug)
     await async_wipe_personal_bests(hass, entry_slug)
     await async_wipe_personal_bests_scanned_flag(hass, entry_slug)
 
