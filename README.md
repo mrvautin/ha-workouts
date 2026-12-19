@@ -114,15 +114,8 @@ before or after it expires:
 Don't remove and re-add the entry: removing your only Garmin entry deletes its
 imported history.
 
-Two real feature gaps versus Garmin's old unofficial API: **VO2max** and
-**Training Readiness** (score/level/feedback) both have no equivalent in the
-official Personal API — confirmed by direct testing (checked 50 real
-activities, zero returned a VO2max value, despite Garmin Connect's own app
-clearly showing one) that this data lives in an internal Garmin service the
-Personal API simply doesn't expose, so those sensors don't exist for this
-source. Everything else (steps, HRV with status, sleep with stage detail,
-body battery, activities, and per-km/mile splits) is available, and some of
-it is richer than the old unofficial API exposed.
+**Training Readiness** (score/level/feedback) isn't available: Garmin's
+Personal API doesn't provide it, even though Garmin Connect's own app shows it.
 
 Garmin doesn't publish a rate limit for the Personal API, so this integration
 paces its requests conservatively regardless (see [Rate
@@ -301,9 +294,10 @@ Setting up the data (make sure all fields are `Text`)
   equivalent): steps, resting heart rate, active calories, floors climbed,
   average stress, body battery, HRV (last night average, 7-day average,
   status), and last night's sleep (score, duration, and time in deep, REM and
-  light sleep). VO2 max and Training Readiness are **not** available — Garmin's
-  official Personal API has no equivalent to either of the old unofficial
-  API's values (see [Garmin setup](#garmin-setup)).
+  light sleep). Training Readiness is **not** available (see
+  [Garmin setup](#garmin-setup)).
+- **VO2 max** (Garmin only): your latest running or walking value, from the last
+  28 days. Garmin's separate cycling value isn't included.
 - **Coros health & fitness sensors** (only if you connected the optional
   second MCP connection — see [Coros setup](#coros-setup)): steps, active
   calories, sleep score/duration, HRV (last night/7-day average), recovery

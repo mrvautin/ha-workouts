@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from custom_components.ha_workouts.models import ActivityType, WorkoutData
-from custom_components.ha_workouts.sensor import GARMIN_SLEEP_SENSORS
+from custom_components.ha_workouts.sensor import GARMIN_FITNESS_SENSORS, GARMIN_SLEEP_SENSORS
 from custom_components.ha_workouts.sources import garmin
 from custom_components.ha_workouts.sources.base import (
     WorkoutSourceError,
@@ -20,6 +20,7 @@ from custom_components.ha_workouts.sources.garmin import (
     _parse_hr_time_in_zones,
     _parse_hrv,
     _parse_splits_from_fit,
+    _parse_vo2_max,
 )
 
 from .fit_builder import build_fit, zip_fit
@@ -237,6 +238,50 @@ async def test_no_sleep_leaves_the_other_sensors_alone(sleep, monkeypatch):
 async def test_sleep_does_not_hide_account_wide_errors(error):
     with pytest.raises(error):
         await _fetch_with_sleep(error("x"))
+
+
+# --- VO2 max -----------------------------------------------------------------
+
+
+def _vo2(day, precise, rounded=None, kind="generic") -> dict:
+    values = {"calendarDate": day, "vo2MaxPreciseValue": precise, "vo2MaxValue": rounded}
+    return {"generic": None, "cycling": None, "rowing": None, kind: values}
+
+
+def test_parse_vo2_max_uses_the_latest_measurement():
+    rows = [
+        _vo2("2026-12-05", 55.1, 55.0),
+        _vo2("2026-12-01", 54.2, 54.0),
+        _vo2("2026-12-06", None),
+        _vo2("2026-12-06", 60.0, kind="cycling"),
+    ]
+    assert _parse_vo2_max(rows) == 55.1
+    assert _parse_vo2_max([_vo2("2026-12-05", None, 55.0)]) == 55.0
+
+
+@pytest.mark.parametrize("raw", [None, {}, [], [{}], [_vo2("2026-12-06", 60.0, kind="cycling")]])
+def test_parse_vo2_max_without_a_measurement(raw):
+    assert _parse_vo2_max(raw) is None
+
+
+@pytest.mark.parametrize(
+    ("response", "expected"), [([_vo2("2026-12-01", 55.1)], 55.1), (WorkoutSourceError("x"), None)]
+)
+async def test_vo2_max_sensor(response, expected):
+    async def request(path, params=None):
+        if path == "/metrics-service/metrics/maxmet/daily/2026-11-09/2026-12-06":
+            if isinstance(response, Exception):
+                raise response
+            return response
+        if path == "/usersummary-service/v2/dailysummaries":
+            return {"data": [{"movement": {"steps": {"value": 12000}}}]}
+        return {}
+
+    source = _source()
+    source._request = AsyncMock(side_effect=request)
+    data = await source.async_fetch(date(2026, 12, 6))
+    assert [d.value_fn(data) for d in GARMIN_FITNESS_SENSORS] == [expected]
+    assert data.daily_summary.steps == 12000
 
 
 # --- FIT splits -------------------------------------------------------------
