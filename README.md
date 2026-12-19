@@ -309,12 +309,12 @@ Setting up the data (make sure all fields are `Text`)
   per activity type. Its chart history lives in a matching statistic (see
   [Charting your data](#charting-your-data)) — the cumulative value itself
   isn't meant to be read directly.
-- **Last activity**: name, type, duration of your most recent workout.
+- **Last activity**: name, type, duration of your most recent workout, however
+  long ago it was.
   Garmin also gets running-form, power, and training-load detail for the
   most recent activity: running/cycling cadence, power (average, max,
   normalized), vertical oscillation, ground contact time, aerobic/anaerobic
-  training effect, training load, and fastest 5K/10K split within the
-  activity.
+  training effect, and training load.
 - **History import status** (`..._history_import_status`, Garmin/Coros/Strava
   only): shows backfill progress (`idle` / `running` / `backing_off` /
   `complete` / `error`) and how far back it's reached — useful to watch
@@ -427,7 +427,23 @@ data:
   activity_type: running    # optional, defaults to all
   start_date: "2026-12-01"  # optional, defaults to 30 days before end_date
   end_date: "2026-12-31"    # optional, defaults to today
+  include_details: true     # optional, defaults to false
 ```
+
+With `include_details`, each activity also has everything else saved for it:
+calories, elevation gain, time in heart rate zones, power, cadence, running
+form, training load and effect, fastest splits, and each lap under `splits`.
+Nothing extra is downloaded.
+
+- What you get depends on the source, and Garmin has the most. Anything not
+  reported is `null`.
+- `splits` is `null` if they haven't been fetched, and empty if the activity
+  has no laps.
+- `duration_seconds` is moving time. `elapsed_seconds` includes stops, and is
+  only known for activities with splits.
+- Units are in the field names, and are always metric.
+- Splits make the response long, so use a short date range, especially with an
+  AI assistant.
 
 ### Heart rate during an activity (Garmin only)
 

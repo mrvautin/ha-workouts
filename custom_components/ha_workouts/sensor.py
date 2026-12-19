@@ -390,13 +390,13 @@ LAST_ACTIVITY_SENSORS: tuple[WorkoutSensorDescription, ...] = (
     WorkoutSensorDescription(
         key="last_activity_name",
         translation_key="last_activity_name",
-        value_fn=lambda data: data.activities[-1].name if data.activities else None,
+        value_fn=lambda data: data.last_activity.name if data.last_activity else None,
     ),
     WorkoutSensorDescription(
         key="last_activity_type",
         translation_key="last_activity_type",
         value_fn=lambda data: (
-            data.activities[-1].activity_type if data.activities else None
+            data.last_activity.activity_type if data.last_activity else None
         ),
     ),
     WorkoutSensorDescription(
@@ -405,7 +405,7 @@ LAST_ACTIVITY_SENSORS: tuple[WorkoutSensorDescription, ...] = (
         native_unit_of_measurement="min",
         state_class=SensorStateClass.MEASUREMENT,
         value_fn=lambda data: (
-            round(data.activities[-1].duration_seconds / 60, 1) if data.activities else None
+            round(data.last_activity.duration_seconds / 60, 1) if data.last_activity else None
         ),
     ),
 )
@@ -424,7 +424,7 @@ LAST_ACTIVITY_DETAIL_SENSORS: tuple[WorkoutSensorDescription, ...] = (
         native_unit_of_measurement="spm",
         state_class=SensorStateClass.MEASUREMENT,
         value_fn=lambda data: (
-            data.activities[-1].avg_running_cadence_spm if data.activities else None
+            data.last_activity.avg_running_cadence_spm if data.last_activity else None
         ),
     ),
     WorkoutSensorDescription(
@@ -433,7 +433,7 @@ LAST_ACTIVITY_DETAIL_SENSORS: tuple[WorkoutSensorDescription, ...] = (
         native_unit_of_measurement="rpm",
         state_class=SensorStateClass.MEASUREMENT,
         value_fn=lambda data: (
-            data.activities[-1].avg_cycling_cadence_rpm if data.activities else None
+            data.last_activity.avg_cycling_cadence_rpm if data.last_activity else None
         ),
     ),
     WorkoutSensorDescription(
@@ -442,7 +442,7 @@ LAST_ACTIVITY_DETAIL_SENSORS: tuple[WorkoutSensorDescription, ...] = (
         native_unit_of_measurement="W",
         device_class=SensorDeviceClass.POWER,
         state_class=SensorStateClass.MEASUREMENT,
-        value_fn=lambda data: data.activities[-1].avg_power_watts if data.activities else None,
+        value_fn=lambda data: data.last_activity.avg_power_watts if data.last_activity else None,
     ),
     WorkoutSensorDescription(
         key="last_activity_max_power",
@@ -450,7 +450,7 @@ LAST_ACTIVITY_DETAIL_SENSORS: tuple[WorkoutSensorDescription, ...] = (
         native_unit_of_measurement="W",
         device_class=SensorDeviceClass.POWER,
         state_class=SensorStateClass.MEASUREMENT,
-        value_fn=lambda data: data.activities[-1].max_power_watts if data.activities else None,
+        value_fn=lambda data: data.last_activity.max_power_watts if data.last_activity else None,
     ),
     WorkoutSensorDescription(
         key="last_activity_normalized_power",
@@ -459,7 +459,7 @@ LAST_ACTIVITY_DETAIL_SENSORS: tuple[WorkoutSensorDescription, ...] = (
         device_class=SensorDeviceClass.POWER,
         state_class=SensorStateClass.MEASUREMENT,
         value_fn=lambda data: (
-            data.activities[-1].normalized_power_watts if data.activities else None
+            data.last_activity.normalized_power_watts if data.last_activity else None
         ),
     ),
     WorkoutSensorDescription(
@@ -469,7 +469,7 @@ LAST_ACTIVITY_DETAIL_SENSORS: tuple[WorkoutSensorDescription, ...] = (
         state_class=SensorStateClass.MEASUREMENT,
         suggested_display_precision=1,
         value_fn=lambda data: (
-            data.activities[-1].avg_vertical_oscillation_cm if data.activities else None
+            data.last_activity.avg_vertical_oscillation_cm if data.last_activity else None
         ),
     ),
     WorkoutSensorDescription(
@@ -478,7 +478,7 @@ LAST_ACTIVITY_DETAIL_SENSORS: tuple[WorkoutSensorDescription, ...] = (
         native_unit_of_measurement="ms",
         state_class=SensorStateClass.MEASUREMENT,
         value_fn=lambda data: (
-            data.activities[-1].avg_ground_contact_time_ms if data.activities else None
+            data.last_activity.avg_ground_contact_time_ms if data.last_activity else None
         ),
     ),
     WorkoutSensorDescription(
@@ -486,7 +486,7 @@ LAST_ACTIVITY_DETAIL_SENSORS: tuple[WorkoutSensorDescription, ...] = (
         translation_key="last_activity_training_load",
         state_class=SensorStateClass.MEASUREMENT,
         suggested_display_precision=0,
-        value_fn=lambda data: data.activities[-1].training_load if data.activities else None,
+        value_fn=lambda data: data.last_activity.training_load if data.last_activity else None,
     ),
     WorkoutSensorDescription(
         key="last_activity_aerobic_training_effect",
@@ -494,7 +494,7 @@ LAST_ACTIVITY_DETAIL_SENSORS: tuple[WorkoutSensorDescription, ...] = (
         state_class=SensorStateClass.MEASUREMENT,
         suggested_display_precision=1,
         value_fn=lambda data: (
-            data.activities[-1].aerobic_training_effect if data.activities else None
+            data.last_activity.aerobic_training_effect if data.last_activity else None
         ),
     ),
     WorkoutSensorDescription(
@@ -503,7 +503,7 @@ LAST_ACTIVITY_DETAIL_SENSORS: tuple[WorkoutSensorDescription, ...] = (
         state_class=SensorStateClass.MEASUREMENT,
         suggested_display_precision=1,
         value_fn=lambda data: (
-            data.activities[-1].anaerobic_training_effect if data.activities else None
+            data.last_activity.anaerobic_training_effect if data.last_activity else None
         ),
     ),
     # Deliberately NO "last activity fastest split" sensors here (previously

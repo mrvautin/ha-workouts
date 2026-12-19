@@ -1,5 +1,7 @@
 """The get_activities and get_activity_heart_rate actions."""
 import asyncio
+import json
+from dataclasses import replace
 from datetime import date, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -19,7 +21,7 @@ from custom_components.ha_workouts import async_setup
 from custom_components.ha_workouts.activity_actions import select_samples
 from custom_components.ha_workouts.activity_log import async_save_activities
 from custom_components.ha_workouts.const import CONF_SOURCE_TYPE, DOMAIN
-from custom_components.ha_workouts.models import Activity, ActivityType, HeartRateSample
+from custom_components.ha_workouts.models import Activity, ActivitySplit, ActivityType, HeartRateSample
 from custom_components.ha_workouts.sources.base import (
     WorkoutSourceError,
     WorkoutSourceRateLimitedError,
@@ -120,6 +122,54 @@ async def test_get_activities_filters(hass, source):
     # start_date defaults to 30 days before end_date.
     result = await _call(hass, "get_activities", {"source": "garmin", "end_date": date(2026, 12, 2)})
     assert [a["id"] for a in result["activities"]] == ["1"]
+
+
+async def test_get_activities_details(hass, source):
+    laps = [
+        ActivitySplit(
+            index=i,
+            distance_meters=1000.0,
+            duration_seconds=300.0,
+            elapsed_seconds=310.0,
+            cumulative_distance_meters=1000.0 * i,
+            cumulative_elapsed_seconds=310.0 * i,
+            avg_power_watts=250.0,
+        )
+        for i in (1, 2)
+    ]
+    run = replace(
+        _activity("1", datetime(2026, 12, 1, 7)),
+        splits=laps,
+        training_load=88.5,
+        hr_time_in_zone_seconds=[0.0, 600.0, 1200.0, 0.0, 0.0],
+    )
+    no_laps = replace(_activity("2", datetime(2026, 12, 2, 7)), splits=[])
+    not_fetched = _activity("3", datetime(2026, 12, 3, 7))
+    saved = {a.source_id: a for a in (run, no_laps, not_fetched)}
+    await async_save_activities(hass, "garmin", saved)
+    query = {"source": "garmin", "start_date": "2026-12-01", "end_date": "2026-12-05"}
+
+    basic = (await _call(hass, "get_activities", query))["activities"]
+    detailed = (await _call(hass, "get_activities", {**query, "include_details": True}))[
+        "activities"
+    ]
+    # Details only add to the basic response.
+    for short, full in zip(basic, detailed, strict=True):
+        assert "splits" not in short
+        assert short.items() <= full.items()
+        assert "source_id" not in full
+
+    first, second, third = detailed
+    assert first["training_load"] == 88.5
+    assert first["hr_time_in_zone_seconds"] == [0.0, 600.0, 1200.0, 0.0, 0.0]
+    assert first["avg_power_watts"] is None
+    assert [lap["avg_power_watts"] for lap in first["splits"]] == [250.0, 250.0]
+    assert first["elapsed_seconds"] == 620.0
+    assert (second["splits"], second["elapsed_seconds"]) == ([], None)
+    assert (third["splits"], third["elapsed_seconds"]) == (None, None)
+    # The action's response has to survive being sent as JSON.
+    assert json.loads(json.dumps(detailed)) == detailed
+    source._download_fit.assert_not_awaited()
 
 
 async def test_get_activities_errors(hass, source):

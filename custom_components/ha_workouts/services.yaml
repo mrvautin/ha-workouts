@@ -78,6 +78,10 @@ get_activities:
       example: "2026-12-31"
       selector:
         date:
+    include_details:
+      default: false
+      selector:
+        boolean:
 
 get_activity_heart_rate:
   fields:
