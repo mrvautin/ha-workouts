@@ -331,7 +331,8 @@ async def test_vo2_max_sensor(response, expected):
     source = _source()
     source._request = AsyncMock(side_effect=request)
     data = await source.async_fetch(date(2026, 12, 6))
-    assert [d.value_fn(data) for d in GARMIN_FITNESS_SENSORS] == [expected]
+    vo2_max = next(d for d in GARMIN_FITNESS_SENSORS if d.key == "vo2_max")
+    assert vo2_max.value_fn(data) == expected
     assert data.daily_summary.steps == 12000
 
 

@@ -518,6 +518,22 @@ GARMIN_FITNESS_SENSORS: tuple[WorkoutSensorDescription, ...] = (
             data.fitness_assessment.vo2_max if data.fitness_assessment else None
         ),
     ),
+    WorkoutSensorDescription(
+        key="threshold_heart_rate",
+        translation_key="threshold_heart_rate",
+        native_unit_of_measurement="bpm",
+        state_class=SensorStateClass.MEASUREMENT,
+        value_fn=lambda data: (
+            data.fitness_assessment.threshold_heart_rate if data.fitness_assessment else None
+        ),
+        attributes_fn=lambda data: {
+            "zone_method": (
+                data.fitness_assessment.heart_rate_zone_method
+                if data.fitness_assessment
+                else None
+            )
+        },
+    ),
 )
 
 

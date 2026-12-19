@@ -244,7 +244,8 @@ class SleepNight:
 class FitnessAssessment:
     """A point-in-time fitness/race-readiness snapshot, normalized across
     sources — produced by Coros's MCP queryEvoLab tool, section=overview (see
-    sources/coros_mcp.py), and by Garmin, which only fills in vo2_max.
+    sources/coros_mcp.py), and by Garmin, which only fills in vo2_max and the
+    threshold heart rate fields.
 
     Deliberately separate from DailySummary: unlike steps/HRV/sleep, which
     are genuinely per-day figures, these are the source's current best estimate
@@ -260,6 +261,11 @@ class FitnessAssessment:
     vo2_max: float | None = None
     running_performance: float | None = None
     threshold_pace_seconds_per_km: float | None = None
+    #: From the user's Garmin heart rate zones, so it can be one they entered.
+    threshold_heart_rate: int | None = None
+    #: Garmin's name for how those zones were set, e.g. "LACTATE_THRESHOLD" or
+    #: "CUSTOM".
+    heart_rate_zone_method: str | None = None
     race_prediction_5k_seconds: float | None = None
     race_prediction_10k_seconds: float | None = None
     race_prediction_half_marathon_seconds: float | None = None
