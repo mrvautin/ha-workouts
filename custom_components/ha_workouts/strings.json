@@ -311,6 +311,16 @@
         "calories": "Calories",
         "activity_count": "Number of activities"
       }
+    },
+    "stream_metric": {
+      "options": {
+        "heart_rate": "Heart rate",
+        "distance": "Distance",
+        "speed": "Speed",
+        "altitude": "Altitude",
+        "power": "Power",
+        "cadence": "Cadence"
+      }
     }
   },
   "services": {
@@ -369,6 +379,32 @@
         "activity_id": {
           "name": "Activity ID",
           "description": "The Garmin activity's ID, from the Get activities action."
+        },
+        "start_seconds": {
+          "name": "Start",
+          "description": "Only return samples from this many seconds into the activity."
+        },
+        "end_seconds": {
+          "name": "End",
+          "description": "Only return samples up to this many seconds into the activity. Defaults to the end."
+        },
+        "min_spacing_seconds": {
+          "name": "Minimum spacing",
+          "description": "Skip samples closer together than this. Use 0 for every recorded sample."
+        }
+      }
+    },
+    "get_activity_streams": {
+      "name": "Get activity streams",
+      "description": "Downloads one Garmin activity and returns what was recorded over time, such as heart rate, speed and power. Location is never included. Nothing is stored. Administrators only.",
+      "fields": {
+        "activity_id": {
+          "name": "Activity ID",
+          "description": "The Garmin activity's ID, from the Get activities action."
+        },
+        "metrics": {
+          "name": "Metrics",
+          "description": "What to return. Defaults to everything recorded."
         },
         "start_seconds": {
           "name": "Start",

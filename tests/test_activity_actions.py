@@ -1,4 +1,4 @@
-"""The get_activities and get_activity_heart_rate actions."""
+"""The get_activities, get_activity_heart_rate and get_activity_streams actions."""
 import asyncio
 import json
 from dataclasses import replace
@@ -30,6 +30,7 @@ from custom_components.ha_workouts.sources.base import (
 from custom_components.ha_workouts.sources.garmin import (
     GarminSource,
     _parse_heart_rate_from_fit,
+    _parse_streams_from_fit,
 )
 
 from .fit_builder import build_fit, zip_fit
@@ -237,3 +238,92 @@ async def test_heart_rate_failures(hass, source, download, message):
     source._download_fit = AsyncMock(**download)
     with pytest.raises(HomeAssistantError, match=message):
         await _heart_rate(hass)
+
+
+def _streams_fit(sport="running") -> bytes:
+    """Power never recorded; heart rate connects late; nothing at all at 15 s."""
+    records = [
+        {"timestamp": T0, "distance": 0, "speed": 0, "altitude": -12.4, "cadence": 0},
+        {"timestamp": T0 + 10, "heart_rate": 120, "distance": 30.5, "enhanced_speed": 3.05,
+         "enhanced_altitude": 101.2, "cadence": 85, "fractional_cadence": 0.5},
+        {"timestamp": T0 + 15},
+        {"timestamp": T0 + 20, "heart_rate": NO_READING, "distance": 61.25, "speed": 3.1,
+         "altitude": 102, "cadence": 86},
+    ]
+    return zip_fit(build_fit([{"total_distance": 1000}], records, sport))
+
+
+async def _streams(hass, context=None, **data):
+    return await _call(hass, "get_activity_streams", {"activity_id": "1", **data}, context)
+
+
+async def test_streams(hass, source):
+    source._download_fit = AsyncMock(return_value=_streams_fit())
+    result = await _streams(hass)
+    assert result["activity"]["id"] == "1"
+    assert result["fields"] == [
+        "elapsed_seconds", "heart_rate", "distance", "speed", "altitude", "cadence",
+    ]
+    assert result["units"] == {
+        "elapsed_seconds": "s", "heart_rate": "bpm", "distance": "m", "speed": "m/s",
+        "altitude": "m", "cadence": "spm",
+    }
+    assert result["not_recorded"] == ["power"]
+    # Standing still is a real 0, a missing reading is None, and the empty
+    # moment at 15 s is left out.
+    assert result["samples"] == [
+        [0, None, 0.0, 0.0, -12.4, 0],
+        [10, 120, 30.5, 3.05, 101.2, 171.0],
+        [20, None, 61.25, 3.1, 102.0, 172],
+    ]
+    source._download_fit.assert_awaited_once_with("1")
+
+
+async def test_streams_chosen_metrics_window_and_spacing(hass, source):
+    source._download_fit = AsyncMock(return_value=_streams_fit())
+    result = await _streams(hass, metrics=["distance", "power"], start_seconds=5, end_seconds=15)
+    assert result["fields"] == ["elapsed_seconds", "distance"]
+    assert result["samples"] == [[10, 30.5]]
+    result = await _streams(hass, metrics="distance", min_spacing_seconds=15)
+    assert result["samples"] == [[0, 0.0], [20, 61.25]]
+    # The start has no heart rate, so it doesn't count towards the spacing.
+    result = await _streams(hass, metrics="heart_rate", min_spacing_seconds=15)
+    assert result["samples"] == [[10, 120]]
+
+
+async def test_streams_errors(hass, source, hass_read_only_user):
+    source._download_fit = AsyncMock(return_value=_streams_fit())
+    with pytest.raises(HomeAssistantError, match="no recorded power"):
+        await _streams(hass, metrics=["power"])
+    source._download_fit.reset_mock()
+    for metrics in (["position"], []):
+        with pytest.raises(vol.Invalid):
+            await _streams(hass, metrics=metrics)
+    with pytest.raises(Unauthorized):
+        await _streams(hass, Context(user_id=hass_read_only_user.id))
+    with pytest.raises(ServiceValidationError, match="No stored Garmin activity"):
+        await _streams(hass, activity_id="999")
+    source._download_fit.assert_not_awaited()
+
+
+@pytest.mark.parametrize("sport", ["cycling", None])
+def test_streams_cadence_is_not_doubled_off_foot(sport):
+    streams = _parse_streams_from_fit(_streams_fit(sport))
+    assert streams.cadence_unit == "rpm"
+    assert [s.cadence for s in streams.samples] == [0, 85.5, None, 86]
+
+
+def test_streams_multisport_cadence_follows_each_leg():
+    records = [{"timestamp": T0 + t, "cadence": 80} for t in (0, 10, 20, 30)]
+    sessions = [
+        {"start_time": T0 + start, "sport": sport}
+        for start, sport in ((5, "generic"), (10, "cycling"), (20, "transition"), (30, "running"))
+    ]
+    streams = _parse_streams_from_fit(zip_fit(build_fit([], records, sessions=sessions)))
+    assert [s.cadence for s in streams.samples] == [80, 80, 160, 160]
+    assert streams.cadence_unit == "spm on foot, otherwise rpm"
+
+    running = [{"start_time": T0, "sport": "running"}]
+    streams = _parse_streams_from_fit(zip_fit(build_fit([], records, sessions=running)))
+    assert [s.cadence for s in streams.samples] == [160] * 4
+    assert streams.cadence_unit == "spm"
