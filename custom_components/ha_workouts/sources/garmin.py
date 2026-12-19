@@ -50,6 +50,10 @@ calls against a real account:
 - Training Readiness (score/level/feedback): genuinely absent, despite Garmin
   Connect's own app showing it. It lives in an internal Garmin service that
   rejects the Personal API's bearer token, so there's no sensor for it.
+- Training status, acute/chronic load, lactate threshold pace and race
+  predictions: not in the published spec, and their Garmin Connect paths
+  return nothing here (checked December 2026). training_load.py works out load
+  from each activity instead.
 """
 from __future__ import annotations
 

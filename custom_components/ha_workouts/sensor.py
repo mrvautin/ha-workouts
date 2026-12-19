@@ -39,7 +39,7 @@ from .const import (
     SOURCE_OURA,
 )
 from .coordinator import WorkoutDataUpdateCoordinator
-from .models import Activity, ActivityType, SleepNight, WorkoutData
+from .models import Activity, ActivityType, SleepNight, TrainingLoad, WorkoutData
 from .period_sensors import PeriodTotals, async_get_period_totals
 from .personal_bests import DISTANCES as PERSONAL_BEST_DISTANCES
 from .personal_bests import async_get_personal_bests
@@ -574,6 +574,28 @@ def _minutes(seconds: float | None) -> float | None:
     return None if seconds is None else round(seconds / 60, 1)
 
 
+def _training_load_sensor(
+    key: str, digits: int, value: Callable[[TrainingLoad], float | None]
+) -> WorkoutSensorDescription:
+    def rounded(data: WorkoutData) -> float | None:
+        load = value(data.training_load)
+        return None if load is None else round(load, digits)
+
+    return WorkoutSensorDescription(
+        key=key,
+        translation_key=key,
+        state_class=SensorStateClass.MEASUREMENT,
+        suggested_display_precision=digits,
+        value_fn=rounded,
+    )
+
+
+GARMIN_TRAINING_LOAD_SENSORS: tuple[WorkoutSensorDescription, ...] = (
+    _training_load_sensor("training_load_7_days", 0, lambda load: load.last_7_days),
+    _training_load_sensor("training_load_weekly_average", 0, lambda load: load.weekly_average),
+    _training_load_sensor("training_load_ratio", 2, lambda load: load.ratio),
+)
+
 GARMIN_SLEEP_SENSORS: tuple[WorkoutSensorDescription, ...] = (
     _last_night_sensor("sleep_score", None, lambda night: night.score),
     _last_night_sensor("sleep_duration", "min", lambda night: _minutes(night.sleep_seconds)),
@@ -800,6 +822,7 @@ async def async_setup_entry(
         summary_descriptions = [
             *GARMIN_SLEEP_SENSORS,
             *GARMIN_FITNESS_SENSORS,
+            *GARMIN_TRAINING_LOAD_SENSORS,
             *summary_descriptions,
         ]
     if source_type in SOURCES_WITH_OURA:

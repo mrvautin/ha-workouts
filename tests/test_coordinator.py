@@ -1,7 +1,8 @@
 """What each poll hands to the sensors."""
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 import pytest
+from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.ha_workouts.activity_log import async_save_activities
@@ -73,3 +74,13 @@ async def test_a_late_upload_of_an_older_workout_is_not_the_last_one(hass, coord
 
 async def test_no_activities_at_all(coordinator):
     assert set(_values(await coordinator._async_update_data()).values()) == {None}
+
+
+async def test_training_load_includes_saved_and_new_activities(hass, coordinator):
+    now = dt_util.now().replace(tzinfo=None)
+    old = _run("old", now - timedelta(days=40), training_load=500.0)
+    last_week = _run("last_week", now - timedelta(days=10), training_load=100.0)
+    await async_save_activities(hass, "garmin", {"old": old, "last_week": last_week})
+    coordinator.source.todays = [_run("today", now, training_load=60.0)]
+    load = (await coordinator._async_update_data()).training_load
+    assert (load.last_7_days, load.weekly_average) == (60.0, 40.0)

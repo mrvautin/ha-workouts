@@ -279,6 +279,17 @@ class BodyComposition:
 
 
 @dataclass(slots=True)
+class TrainingLoad:
+    """Recent training load; see training_load.calculate_training_load."""
+
+    last_7_days: float | None = None
+    #: Average per week over the last 28 days.
+    weekly_average: float | None = None
+    #: last_7_days / weekly_average. Above 1 means more training than usual.
+    ratio: float | None = None
+
+
+@dataclass(slots=True)
 class WorkoutData:
     """Full payload fetched by a source on each coordinator refresh."""
 
@@ -287,6 +298,8 @@ class WorkoutData:
     #: on. Set by the coordinator, not by sources: their activities above only
     #: cover the current poll, so they're empty on a rest day.
     last_activity: Activity | None = None
+    #: Set by the coordinator from the saved log, like last_activity.
+    training_load: TrainingLoad = field(default_factory=TrainingLoad)
     daily_summary: DailySummary | None = None
     #: Recent nights, oldest first. Nights without recorded sleep are left out.
     sleep_nights: list[SleepNight] = field(default_factory=list)

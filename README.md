@@ -304,6 +304,11 @@ Setting up the data (make sure all fields are `Text`)
   [Sleep over time](#sleep-over-time-garmin)).
 - **VO2 max** (Garmin only): your latest running or walking value, from the last
   28 days. Garmin's separate cycling value isn't included.
+- **Training load** (Garmin only): your total for the last 7 days, your weekly
+  average over the last 28 days, and the ratio between them. A ratio above 1
+  means you're training more than usual. They're added up from the load Garmin
+  gives each activity, so they won't exactly match the acute and chronic load
+  in Garmin Connect. They stay unknown until your activities go back far enough.
 - **Coros health & fitness sensors** (only if you connected the optional
   second MCP connection — see [Coros setup](#coros-setup)): steps, active
   calories, sleep score/duration, HRV (last night/7-day average), recovery

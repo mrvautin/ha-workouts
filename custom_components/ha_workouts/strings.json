@@ -192,6 +192,15 @@
       "training_load_long_term": {
         "name": "Training load (long-term)"
       },
+      "training_load_7_days": {
+        "name": "Training load (7 days)"
+      },
+      "training_load_weekly_average": {
+        "name": "Training load (28-day weekly average)"
+      },
+      "training_load_ratio": {
+        "name": "Training load ratio"
+      },
       "fitness_threshold_pace": {
         "name": "Threshold pace"
       },
