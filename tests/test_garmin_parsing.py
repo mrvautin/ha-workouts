@@ -1,6 +1,6 @@
 """Garmin response parsing: activity types, HR zones, activities, FIT splits."""
 import asyncio
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from unittest.mock import AsyncMock
 
 import pytest
@@ -173,12 +173,17 @@ _SLEEP = {
 _HANGS = object()
 
 
-async def _fetch_with_sleep(sleep) -> WorkoutData:
-    """One poll where only the daily summary and sleep have anything to say."""
+TODAY = date(2026, 12, 6)
+
+
+async def _fetch_with_sleep(*responses) -> WorkoutData:
+    """One poll per response, where only the daily summary and sleep have data."""
+    remaining = list(responses)
 
     async def request(path, params=None):
-        if path == "/sleep-service/sleep/dailySleep":
-            assert params == {"date": "2026-12-06"}
+        if path == "/sleep-service/sleep/dailySleepSummariesByDate":
+            assert params == {"startDate": "2026-11-06", "endDate": "2026-12-06"}
+            sleep = remaining.pop(0)
             if sleep is _HANGS:
                 await asyncio.Event().wait()
             if isinstance(sleep, Exception):
@@ -190,48 +195,94 @@ async def _fetch_with_sleep(sleep) -> WorkoutData:
 
     source = _source()
     source._request = AsyncMock(side_effect=request)
-    return await source.async_fetch(date(2026, 12, 6))
+    for _ in responses:
+        data = await source.async_fetch(TODAY)
+    return data
+
+
+def _night(days_ago, score=80, hours=8) -> dict:
+    return {
+        "calendarDate": (TODAY - timedelta(days=days_ago)).isoformat(),
+        "sleepTimeSeconds": hours * 3600,
+        "sleepScores": {"overall": {"value": score}},
+    }
 
 
 def _sleep_values(data: WorkoutData) -> dict[str, object]:
     return {d.key: d.value_fn(data) for d in GARMIN_SLEEP_SENSORS}
 
 
-async def test_sleep():
-    assert _sleep_values(await _fetch_with_sleep(_SLEEP)) == {
-        "sleep_score": 82,
-        "sleep_duration": 450.0,
-        "deep_sleep_duration": 90.0,
-        "rem_sleep_duration": 100.0,
-        "light_sleep_duration": 260.0,
-    }
+def _sleep_attributes(data: WorkoutData, key: str) -> dict[str, object]:
+    return next(d for d in GARMIN_SLEEP_SENSORS if d.key == key).attributes_fn(data)
+
+
+async def test_last_night():
+    data = await _fetch_with_sleep([_SLEEP, _night(1)])
+    values = _sleep_values(data)
+    assert values["sleep_score"] == 82
+    assert values["sleep_duration"] == 450.0
+    assert values["deep_sleep_duration"] == 90.0
+    assert values["rem_sleep_duration"] == 100.0
+    assert values["light_sleep_duration"] == 260.0
+    assert _sleep_attributes(data, "sleep_score") == {"night_ending": "2026-12-06"}
+
+
+async def test_last_night_is_kept_until_the_next_one():
+    not_synced = {"calendarDate": "2026-12-06", "sleepTimeSeconds": None}
+    data = await _fetch_with_sleep([not_synced, _night(1, score=71), _night(2)])
+    assert _sleep_values(data)["sleep_score"] == 71
+    assert _sleep_attributes(data, "sleep_score") == {"night_ending": "2026-12-05"}
 
 
 async def test_sleep_without_rem_or_score():
     sleep = {**_SLEEP, "deviceRemCapable": False, "remSleepSeconds": 0, "sleepScores": None}
-    values = _sleep_values(await _fetch_with_sleep(sleep))
+    values = _sleep_values(await _fetch_with_sleep([sleep]))
     assert values["rem_sleep_duration"] is None
     assert values["sleep_score"] is None
+    assert values["sleep_score_7_day_average"] is None
     assert values["sleep_duration"] == 450.0
 
 
-@pytest.mark.parametrize(
-    "sleep",
-    [
-        {},
-        None,
-        {"sleepTimeSeconds": None, "deepSleepSeconds": 0},
-        {"sleepTimeSeconds": 0, "deepSleepSeconds": 0},
-        WorkoutSourceError("server error"),
-        TimeoutError(),
-        _HANGS,
-    ],
-)
+async def test_sleep_averages():
+    # 90 and 9 h for the last 7 nights, 60 and 6 h for the 24 before.
+    nights = [_night(n, 90 if n < 7 else 60, 9 if n < 7 else 6) for n in range(31)]
+    data = await _fetch_with_sleep(nights)
+    values = _sleep_values(data)
+    assert values["sleep_score_7_day_average"] == 90
+    assert values["sleep_duration_7_day_average"] == 540
+    assert values["sleep_score_30_day_average"] == 67
+    assert values["sleep_duration_30_day_average"] == 402
+    assert _sleep_attributes(data, "sleep_score_30_day_average") == {"nights": 30}
+
+    # Before last night has synced, the same number of nights still count.
+    data = await _fetch_with_sleep(nights[1:])
+    assert _sleep_attributes(data, "sleep_score_7_day_average") == {"nights": 7}
+    assert _sleep_attributes(data, "sleep_score_30_day_average") == {"nights": 30}
+
+
+async def test_sleep_averages_skip_missing_nights():
+    data = await _fetch_with_sleep([_night(0, 90), _night(3, 70), _night(20, 50)])
+    values = _sleep_values(data)
+    assert values["sleep_score_7_day_average"] == 80
+    assert values["sleep_score_30_day_average"] == 70
+    assert _sleep_attributes(data, "sleep_score_7_day_average") == {"nights": 2}
+
+
+_FAILURES = [WorkoutSourceError("server error"), TimeoutError(), _HANGS]
+
+
+@pytest.mark.parametrize("sleep", [{}, [], [{"sleepTimeSeconds": 0}], *_FAILURES])
 async def test_no_sleep_leaves_the_other_sensors_alone(sleep, monkeypatch):
     monkeypatch.setattr(garmin, "_OPTIONAL_REQUEST_TIMEOUT_SECONDS", 0.01)
     data = await _fetch_with_sleep(sleep)
     assert set(_sleep_values(data).values()) == {None}
     assert data.daily_summary.steps == 12000
+
+
+@pytest.mark.parametrize("failure", _FAILURES)
+async def test_a_failed_sleep_request_keeps_the_previous_values(failure, monkeypatch):
+    monkeypatch.setattr(garmin, "_OPTIONAL_REQUEST_TIMEOUT_SECONDS", 0.01)
+    assert _sleep_values(await _fetch_with_sleep([_SLEEP], failure))["sleep_score"] == 82
 
 
 @pytest.mark.parametrize("error", [WorkoutSourceRateLimitedError, WorkoutSourceReauthRequiredError])

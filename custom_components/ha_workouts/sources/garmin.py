@@ -74,6 +74,7 @@ from ..models import (
     DailySummary,
     FitnessAssessment,
     HeartRateSample,
+    SleepNight,
     StreamSample,
     WorkoutData,
 )
@@ -97,6 +98,9 @@ _OPTIONAL_REQUEST_TIMEOUT_SECONDS = 20
 #: Garmin only returns days with a new VO2 max measurement, so look back far
 #: enough to find the latest one.
 _VO2_MAX_LOOKBACK = timedelta(days=27)
+
+#: 31 days including today, the most Garmin allows in one request.
+_SLEEP_LOOKBACK = timedelta(days=30)
 
 #: Pause after a network-level failure exchanging the Personal API key (DNS,
 #: timeout, connection refused — NOT a rejected key or rate limit, both
@@ -142,6 +146,28 @@ def _map_activity_type(activity_type: dict[str, Any]) -> ActivityType:
     if type_key in _ACTIVITY_TYPE_MAP:
         return _ACTIVITY_TYPE_MAP[type_key]
     return _PARENT_TYPE_ID_MAP.get(activity_type.get("parentTypeId"), ActivityType.OTHER)
+
+
+def _parse_sleep_nights(raw: dict[str, Any] | list[Any]) -> list[SleepNight]:
+    """Every night with recorded sleep, oldest first."""
+    nights: dict[date, SleepNight] = {}
+    for row in raw if isinstance(raw, list) else []:
+        # 0 or missing means no sleep was recorded, not a night of 0 minutes.
+        if not (seconds := row.get("sleepTimeSeconds")) or not row.get("calendarDate"):
+            continue
+        day = date.fromisoformat(row["calendarDate"])
+        nights[day] = SleepNight(
+            day=day,
+            sleep_seconds=seconds,
+            score=((row.get("sleepScores") or {}).get("overall") or {}).get("value"),
+            deep_seconds=row.get("deepSleepSeconds"),
+            light_seconds=row.get("lightSleepSeconds"),
+            # A device that can't detect REM hasn't measured 0 minutes of it.
+            rem_seconds=(
+                None if row.get("deviceRemCapable") is False else row.get("remSleepSeconds")
+            ),
+        )
+    return [nights[day] for day in sorted(nights)]
 
 
 def _parse_vo2_max(raw: dict[str, Any] | list[Any] | None) -> float | None:
@@ -442,6 +468,7 @@ class GarminSource(WorkoutSource):
         # expired-token moment during a long backfill could otherwise trigger
         # two concurrent exchanges for no reason.
         self._auth_lock = asyncio.Lock()
+        self._sleep_nights: list[SleepNight] = []
         # Set once Garmin has rejected this API key — unlike Coros's token,
         # there is no "session expired, a relogin fixes it" case for this key
         # at all (see module docstring: no refresh token exists), so ANY
@@ -621,15 +648,19 @@ class GarminSource(WorkoutSource):
         )
         raw_hrv = await self._request(f"/hrv-service/hrv/{day_str}")
         raw_sleep = await self._async_request_optional(
-            "/sleep-service/sleep/dailySleep", {"date": day_str}
+            "/sleep-service/sleep/dailySleepSummariesByDate",
+            {"startDate": (target_day - _SLEEP_LOOKBACK).isoformat(), "endDate": day_str},
         )
+        if raw_sleep is not None:
+            self._sleep_nights = _parse_sleep_nights(raw_sleep)
+        # Otherwise the request failed, so keep what the last one returned.
         raw_vo2_max = await self._async_request_optional(
             "/metrics-service/metrics/maxmet/daily/"
             f"{(target_day - _VO2_MAX_LOOKBACK).isoformat()}/{day_str}"
         )
 
         activities = [self._parse_activity(item) for item in raw_activities or []]
-        summary = self._parse_daily_summary(raw_summary, target_day, raw_hrv, raw_sleep)
+        summary = self._parse_daily_summary(raw_summary, target_day, raw_hrv)
 
         # Splits are one extra API call per activity — cheap here since a
         # single day's poll only ever returns a handful of new activities at
@@ -643,6 +674,7 @@ class GarminSource(WorkoutSource):
         return WorkoutData(
             activities=activities,
             daily_summary=summary,
+            sleep_nights=list(self._sleep_nights),
             fitness_assessment=FitnessAssessment(
                 source=self.key, vo2_max=_parse_vo2_max(raw_vo2_max)
             ),
@@ -773,7 +805,6 @@ class GarminSource(WorkoutSource):
         raw_summary: dict[str, Any] | list[Any],
         target_day: date,
         raw_hrv: dict[str, Any] | list[Any],
-        raw_sleep: dict[str, Any] | list[Any] | None = None,
     ) -> DailySummary:
         summary_days = raw_summary.get("data") if isinstance(raw_summary, dict) else None
         day_summary = (summary_days or [{}])[-1] if summary_days else {}
@@ -786,11 +817,6 @@ class GarminSource(WorkoutSource):
         hrv_last_night_avg, hrv_weekly_avg, hrv_status = _parse_hrv(
             raw_hrv if isinstance(raw_hrv, dict) else None
         )
-        sleep = raw_sleep if isinstance(raw_sleep, dict) else {}
-        # No sleep recorded: leave every value unknown rather than reporting 0.
-        if not sleep.get("sleepTimeSeconds"):
-            sleep = {}
-        overall_score = (sleep.get("sleepScores") or {}).get("overall") or {}
 
         return DailySummary(
             source=self.key,
@@ -805,14 +831,6 @@ class GarminSource(WorkoutSource):
             hrv_last_night_avg=hrv_last_night_avg,
             hrv_weekly_avg=hrv_weekly_avg,
             hrv_status=hrv_status,
-            sleep_seconds=sleep.get("sleepTimeSeconds"),
-            sleep_score=overall_score.get("value"),
-            deep_sleep_seconds=sleep.get("deepSleepSeconds"),
-            light_sleep_seconds=sleep.get("lightSleepSeconds"),
-            # A device that can't detect REM hasn't measured 0 minutes of it.
-            rem_sleep_seconds=(
-                None if sleep.get("deviceRemCapable") is False else sleep.get("remSleepSeconds")
-            ),
         )
 
     @classmethod

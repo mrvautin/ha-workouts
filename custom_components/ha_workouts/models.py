@@ -228,6 +228,19 @@ class DailySummary:
 
 
 @dataclass(slots=True)
+class SleepNight:
+    """One night's sleep, dated by the day it ended."""
+
+    day: date
+    sleep_seconds: float
+    #: 0-100.
+    score: int | None = None
+    deep_seconds: float | None = None
+    light_seconds: float | None = None
+    rem_seconds: float | None = None
+
+
+@dataclass(slots=True)
 class FitnessAssessment:
     """A point-in-time fitness/race-readiness snapshot, normalized across
     sources — produced by Coros's MCP queryEvoLab tool, section=overview (see
@@ -275,5 +288,7 @@ class WorkoutData:
     #: cover the current poll, so they're empty on a rest day.
     last_activity: Activity | None = None
     daily_summary: DailySummary | None = None
+    #: Recent nights, oldest first. Nights without recorded sleep are left out.
+    sleep_nights: list[SleepNight] = field(default_factory=list)
     body_composition: BodyComposition | None = None
     fitness_assessment: FitnessAssessment | None = None

@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, timedelta
 
 from homeassistant.components.sensor import (
     SensorDeviceClass,
@@ -38,7 +38,7 @@ from .const import (
     SOURCE_OURA,
 )
 from .coordinator import WorkoutDataUpdateCoordinator
-from .models import Activity, ActivityType, WorkoutData
+from .models import Activity, ActivityType, SleepNight, WorkoutData
 from .period_sensors import PeriodTotals, async_get_period_totals
 from .personal_bests import DISTANCES as PERSONAL_BEST_DISTANCES
 from .personal_bests import async_get_personal_bests
@@ -67,6 +67,7 @@ class WorkoutSensorDescription(SensorEntityDescription):
     #: Set instead of value_fn for a pace, in seconds per km. Shown as text in
     #: the entry's distance unit, e.g. "4:45 /km" or "7:39 /mi".
     pace_fn: Callable[[WorkoutData], float | None] | None = None
+    attributes_fn: Callable[[WorkoutData], dict[str, object]] | None = None
 
 
 #: Daily-summary sensors (steps, heart rate, body battery, etc.) — only
@@ -517,18 +518,75 @@ GARMIN_FITNESS_SENSORS: tuple[WorkoutSensorDescription, ...] = (
     ),
 )
 
-#: The sleep sensors Garmin shares with Oura.
-GARMIN_SLEEP_SENSORS = tuple(
-    description
-    for description in OURA_SENSORS
-    if description.key
-    in {
-        "sleep_score",
-        "sleep_duration",
-        "deep_sleep_duration",
-        "rem_sleep_duration",
-        "light_sleep_duration",
-    }
+
+def _last_night_sensor(
+    key: str, unit: str | None, value: Callable[[SleepNight], float | None]
+) -> WorkoutSensorDescription:
+    """The most recent night with recorded sleep, however long ago it was."""
+    return WorkoutSensorDescription(
+        key=key,
+        translation_key=key,
+        native_unit_of_measurement=unit,
+        state_class=SensorStateClass.MEASUREMENT,
+        value_fn=lambda data: value(data.sleep_nights[-1]) if data.sleep_nights else None,
+        attributes_fn=lambda data: {
+            "night_ending": data.sleep_nights[-1].day.isoformat() if data.sleep_nights else None
+        },
+    )
+
+
+def _sleep_values(
+    data: WorkoutData, days: int, value: Callable[[SleepNight], float | None]
+) -> list[float]:
+    """One value per night over this many days.
+
+    The days end yesterday until last night's sleep has synced, so the average
+    doesn't lose a night every morning.
+    """
+    if not data.sleep_nights or data.daily_summary is None:
+        return []
+    today = data.daily_summary.day
+    end = today if data.sleep_nights[-1].day >= today else today - timedelta(days=1)
+    start = end - timedelta(days=days - 1)
+    values = (value(night) for night in data.sleep_nights if start <= night.day <= end)
+    return [v for v in values if v is not None]
+
+
+def _sleep_average_sensor(
+    key: str, days: int, unit: str | None, value: Callable[[SleepNight], float | None]
+) -> WorkoutSensorDescription:
+    def average(data: WorkoutData) -> float | None:
+        values = _sleep_values(data, days, value)
+        return round(sum(values) / len(values), 1) if values else None
+
+    return WorkoutSensorDescription(
+        key=f"{key}_{days}_day_average",
+        translation_key=f"{key}_{days}_day_average",
+        native_unit_of_measurement=unit,
+        state_class=SensorStateClass.MEASUREMENT,
+        value_fn=average,
+        attributes_fn=lambda data: {"nights": len(_sleep_values(data, days, value))},
+    )
+
+
+def _minutes(seconds: float | None) -> float | None:
+    return None if seconds is None else round(seconds / 60, 1)
+
+
+GARMIN_SLEEP_SENSORS: tuple[WorkoutSensorDescription, ...] = (
+    _last_night_sensor("sleep_score", None, lambda night: night.score),
+    _last_night_sensor("sleep_duration", "min", lambda night: _minutes(night.sleep_seconds)),
+    _last_night_sensor("deep_sleep_duration", "min", lambda night: _minutes(night.deep_seconds)),
+    _last_night_sensor("rem_sleep_duration", "min", lambda night: _minutes(night.rem_seconds)),
+    _last_night_sensor("light_sleep_duration", "min", lambda night: _minutes(night.light_seconds)),
+    *(
+        _sleep_average_sensor("sleep_score", days, None, lambda night: night.score)
+        for days in (7, 30)
+    ),
+    *(
+        _sleep_average_sensor("sleep_duration", days, "min", lambda night: night.sleep_seconds / 60)
+        for days in (7, 30)
+    ),
 )
 
 #: Source types whose API can populate DailySummary's HRV fields — a
@@ -1018,6 +1076,13 @@ class WorkoutSensor(CoordinatorEntity[WorkoutDataUpdateCoordinator], SensorEntit
             # "4:45 /km": this sensor has always had the space.
             return pace.replace("/", " /") if pace else None
         return self.entity_description.value_fn(self.coordinator.data)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, object] | None:
+        attributes_fn = self.entity_description.attributes_fn
+        if attributes_fn is None or self.coordinator.data is None:
+            return None
+        return attributes_fn(self.coordinator.data)
 
 
 class DistanceUnitSensor(CoordinatorEntity[WorkoutDataUpdateCoordinator], SensorEntity):
