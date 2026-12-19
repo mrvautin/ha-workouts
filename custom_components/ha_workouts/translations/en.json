@@ -10,14 +10,14 @@
       },
       "garmin": {
         "title": "Connect to Garmin Connect",
-        "description": "Enter a Garmin Connect Personal API key. This uses Garmin's own official Personal API, not your account password.\n\nTo create one: sign in at connect.garmin.com, go to **Settings → Personal API Key**, click **Create Key**, accept the terms, and choose how long it should last (up to 1 year). Copy the key shown — it's only displayed once.\n\nThe key is stored locally in Home Assistant. When it expires, generate a new one the same way and re-add this integration with it.",
+        "description": "Enter a Garmin Connect Personal API key. This uses Garmin's own official Personal API, not your account password.\n\nTo create one: sign in at connect.garmin.com, go to **Settings → Personal API Key**, click **Create Key**, accept the terms, and choose how long it should last (up to 1 year). Copy the key shown — it's only displayed once.\n\nThe key is stored locally in Home Assistant. When it expires, create a new one the same way, then choose **Reconfigure** on this integration's Garmin entry and enter it.",
         "data": {
           "garmin_api_key": "Personal API key"
         }
       },
       "oura": {
         "title": "Connect to Oura",
-        "description": "Enter an Oura Personal Access Token. This uses Oura's own official Cloud API, not your account password.\n\nTo create one: sign in at cloud.ouraring.com, go to **Personal Access Tokens**, click **Create A New Personal Access Token**, give it a name, and click **Create**. Copy the token shown — it's only displayed once.\n\nThe token is stored locally in Home Assistant. If you revoke it in your Oura account, generate a new one the same way and re-add this integration with it.",
+        "description": "Enter an Oura Personal Access Token. This uses Oura's own official Cloud API, not your account password.\n\nTo create one: sign in at cloud.ouraring.com, go to **Personal Access Tokens**, click **Create A New Personal Access Token**, give it a name, and click **Create**. Copy the token shown — it's only displayed once.\n\nThe token is stored locally in Home Assistant. If you revoke it in your Oura account, create a new one the same way, then choose **Reconfigure** on this integration's Oura entry and enter it.",
         "data": {
           "oura_access_token": "Personal Access Token"
         }
@@ -65,10 +65,19 @@
           "oura_access_token": "Personal Access Token",
           "password": "Password"
         }
+      },
+      "reconfigure": {
+        "title": "Change {source_name} login",
+        "description": "Enter your new details for {source_name}. They're checked before being saved, and your history, sensors and settings stay as they are.",
+        "data": {
+          "garmin_api_key": "Personal API key",
+          "oura_access_token": "Personal Access Token",
+          "password": "Password"
+        }
       }
     },
     "error": {
-      "invalid_auth": "Invalid email or password.",
+      "invalid_auth": "Those login details were rejected. Check them and try again.",
       "cannot_connect": "Could not connect. Please try again.",
       "unknown": "Unexpected error."
     },
@@ -80,7 +89,9 @@
       "oauth_timeout": "Timed out waiting for Strava's authorization response.",
       "oauth_unauthorized": "Strava rejected the authorization request.",
       "user_rejected_authorize": "Authorization was cancelled.",
-      "reauth_successful": "[%key:common::config_flow::abort::reauth_successful%]"
+      "reauth_successful": "[%key:common::config_flow::abort::reauth_successful%]",
+      "reconfigure_successful": "Your new details were saved.",
+      "reconfigure_not_supported": "There are no login details to change for this source."
     },
     "create_entry": {
       "default": "Successfully connected."

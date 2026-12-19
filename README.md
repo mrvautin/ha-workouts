@@ -103,10 +103,16 @@ Personal API key yourself:
 5. Paste it into this integration's setup form.
 
 **The key eventually expires** (whatever duration you chose, up to 1 year)
-and there's no automatic renewal — Garmin's Personal API has no refresh
-token. When it expires, every sensor will start reporting an authentication
-error. To fix it: generate a new key the same way above, remove this
-integration's Garmin entry, and re-add it with the new key.
+and can't be renewed. Garmin only allows one key at a time, so to replace it,
+before or after it expires:
+
+1. Delete the old key in Garmin Connect and create a new one as above.
+2. In Home Assistant, go to **Settings → Devices & Services → HA Workouts**,
+   open the **⋮** menu on your Garmin entry and choose **Reconfigure**.
+3. Paste in the new key. Your history, sensors and settings are kept.
+
+Don't remove and re-add the entry: removing your only Garmin entry deletes its
+imported history.
 
 Two real feature gaps versus Garmin's old unofficial API: **VO2max** and
 **Training Readiness** (score/level/feedback) both have no equivalent in the
@@ -222,8 +228,9 @@ Application Credentials step:
 3. Copy the token shown — it's only displayed once.
 4. Start the HA Workouts config flow, choose **Oura**, and paste the token in.
 
-If you revoke the token in your Oura account later, generate a new one the
-same way and re-add this integration with it.
+If you revoke the token in your Oura account later, create a new one the
+same way, then choose **Reconfigure** from the **⋮** menu on your Oura entry and
+paste it in.
 
 Oura provides daily Readiness, Sleep, and Activity scores, sleep-stage detail
 (deep/REM/light sleep, heart rate and HRV during sleep), steps, and any
@@ -722,7 +729,7 @@ shows as needing attention under Devices & Services** — the stored
 credential was rejected (an expired/revoked Garmin API key or Oura token, or
 a genuinely wrong Coros password — not the normal "someone else logged into
 the Coros app" case, which self-heals automatically). Click the
-notification, or open the integration and click **Reconfigure**, and enter
+notification, or choose **Reconfigure** from the entry's **⋮** menu, and enter
 a fresh credential — see [Garmin setup](#garmin-setup) / [Oura
 setup](#oura-setup-beta) / [Coros setup](#coros-setup) for where to get a
 new one. No need to remove and re-add the entry.

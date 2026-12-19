@@ -383,7 +383,9 @@ class GarminSource(WorkoutSource):
                 f"{_BASE_URL}{_TOKEN_PATH}",
                 headers={"Accept": "*/*", "Authorization": f"ApiKey {self._api_key}"},
             ) as resp:
-                if resp.status == 401:
+                # 404 is what Garmin returns for a key that has been deleted, and
+                # 401 for one that never existed.
+                if resp.status in (401, 404):
                     # Unlike the bearer token (which simply re-exchanges on
                     # expiry — see _request below), the underlying API key
                     # itself has no refresh mechanism at all (see module
