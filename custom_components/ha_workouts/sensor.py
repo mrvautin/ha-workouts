@@ -21,10 +21,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
 
-from .activity_log import (
-    async_backfill_activity_splits,
-    async_reset_single_whole_activity_splits,
-)
+from .activity_log import async_backfill_activity_splits
 from .backfill_progress import BackfillProgress
 from .const import (
     CONF_BACKFILL_DAYS,
@@ -942,36 +939,6 @@ async def async_setup_entry(
         )
 
         if source_type == SOURCE_GARMIN:
-
-            async def _splits_backfill_with_migration() -> None:
-                # One-time, self-limiting migration: reset any activity
-                # still carrying the old single-whole-activity-split bug's
-                # signature back to splits=None, so the backfill below
-                # naturally re-fetches real per-km data for it. Idempotent
-                # without needing its own "has run" flag (unlike
-                # personal_bests.py's scan) — once an activity is reset, its
-                # new real splits will never again match the single-split/
-                # full-distance signature, so a later run is just a cheap
-                # no-op scan over already-correct data.
-                reset_count = await async_reset_single_whole_activity_splits(
-                    hass, entry_slug
-                )
-                if reset_count:
-                    _LOGGER.info(
-                        "Reset %d %s activities with stale single-split data "
-                        "for re-backfill (see sources/garmin.py's FIT-splits fix)",
-                        reset_count,
-                        entry_slug,
-                    )
-                await async_backfill_activity_splits(
-                    hass,
-                    entry_slug,
-                    coordinator.source,
-                    backfill_days,
-                    coordinator.splits_backfill_progress,
-                    coordinator.request_lock,
-                )
-
             # Independent of the activity/statistics backfill above (runs as
             # its own, separately-paced task, and doesn't gate sensor
             # creation on anything — see activity_log.async_backfill_activity_splits).
@@ -982,7 +949,14 @@ async def async_setup_entry(
             # out on this, triggering duplicate entity setup).
             entry.async_create_background_task(
                 hass,
-                _splits_backfill_with_migration(),
+                async_backfill_activity_splits(
+                    hass,
+                    entry_slug,
+                    coordinator.source,
+                    backfill_days,
+                    coordinator.splits_backfill_progress,
+                    coordinator.request_lock,
+                ),
                 name=f"ha_workouts_{entry_slug}_splits_backfill",
             )
         if source_type in SOURCES_WITH_ACTIVITY_DETAIL:

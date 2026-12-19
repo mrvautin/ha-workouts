@@ -8,7 +8,6 @@ from custom_components.ha_workouts.activity_log import (
     async_get_activity_refresh_revision,
     async_load_activities,
     async_record_activities,
-    async_reset_single_whole_activity_splits,
     async_save_activities,
     async_set_activity_refresh_revision,
     async_wipe_activity_log,
@@ -151,21 +150,6 @@ async def test_record_does_not_mutate_callers_activity(hass):
 async def test_record_nothing_is_a_no_op(hass):
     await async_record_activities(hass, SLUG, [])
     assert await async_load_activities(hass, SLUG) == {}
-
-
-async def test_reset_single_whole_activity_splits(hass):
-    stale = _activity("stale", splits=[_split(distance_meters=5000.0)])  # old bug signature
-    real_single = _activity("short", distance_meters=1200.0, splits=[_split()])
-    multi = _activity("multi", distance_meters=2000.0, splits=[_split(), _split(index=2)])
-    await async_save_activities(hass, SLUG, {a.source_id: a for a in (stale, real_single, multi)})
-
-    assert await async_reset_single_whole_activity_splits(hass, SLUG) == 1
-    stored = await async_load_activities(hass, SLUG)
-    assert stored["stale"].splits is None
-    assert stored["short"].splits is not None
-    assert len(stored["multi"].splits) == 2
-    # Running again finds nothing more to reset.
-    assert await async_reset_single_whole_activity_splits(hass, SLUG) == 0
 
 
 async def test_activities_in_range_sorted_and_inclusive(hass):

@@ -107,6 +107,8 @@ DEFAULT_BACKFILL_DAYS = 365
 #: activities at one request every 45s still finishes within a few hours
 #: without ever bursting Garmin's rate limits.
 SPLITS_BACKFILL_PAUSE_SECONDS = 45.0
+#: How long to wait instead when Garmin is rate limiting us or seems to be down.
+SPLITS_BACKFILL_BACKOFF_SECONDS = 900.0
 
 #: Bump this (never lower it) in a release that needs every existing install
 #: to re-fetch its saved activity history ONCE after upgrading — e.g. a new

@@ -27,8 +27,9 @@ from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
 from .backfill_progress import BackfillProgress
-from .const import SPLITS_BACKFILL_PAUSE_SECONDS
+from .const import SPLITS_BACKFILL_BACKOFF_SECONDS, SPLITS_BACKFILL_PAUSE_SECONDS
 from .models import Activity, ActivitySplit, ActivityType
+from .sources.base import WorkoutSourceRateLimitedError, WorkoutSourceReauthRequiredError
 
 if TYPE_CHECKING:
     from .sources.garmin import GarminSource
@@ -36,6 +37,9 @@ if TYPE_CHECKING:
 _LOGGER = logging.getLogger(__name__)
 
 _STORAGE_VERSION = 1
+
+#: One failure is probably that activity; several in a row, Garmin itself.
+_SPLITS_FAILURES_BEFORE_BACKING_OFF = 3
 
 
 def _store(hass: HomeAssistant, entry_slug: str) -> Store[list[dict]]:
@@ -106,48 +110,6 @@ async def async_save_activities(
     await _store(hass, entry_slug).async_save([_activity_to_dict(a) for a in activities.values()])
 
 
-async def async_reset_single_whole_activity_splits(hass: HomeAssistant, entry_slug: str) -> int:
-    """One-time migration: reset any activity whose stored splits are the
-    unmistakable signature of a real, now-fixed parsing bug back to None, so
-    the existing splits backfill job (async_backfill_activity_splits, which
-    only re-fetches activities with splits is None) naturally re-fetches
-    real per-km data for them.
-
-    The bug (sources/garmin.py, fixed alongside this migration): Garmin's
-    JSON activity-detail endpoint's splitSummaries field formally supports
-    per-km markers (splitType MARKER_KILOMETER) but — confirmed by testing
-    against 11+ real activities — never actually returns them; the old
-    parser instead kept a DIFFERENT splitType (INTERVAL_ACTIVE) that turned
-    out to be a single whole-activity-duration summary bucket, not a real
-    lap. Every activity synced before the fix (which downloads and parses
-    the original .FIT file instead) ended up with exactly one "split"
-    covering its entire distance — that specific shape (len(splits) == 1
-    AND that split's distance within 1 metre of the activity's own total
-    distance) is the unambiguous signature of this bug, distinct from a
-    genuinely short activity that might legitimately have just one real
-    km-split (which wouldn't coincidentally match the activity's FULL
-    distance to within a metre — a real single first-km split of a longer
-    run is shorter than the activity's total distance).
-
-    Returns the number of activities reset, for a one-line log message at
-    the call site.
-    """
-    activities = await async_load_activities(hass, entry_slug)
-    reset_count = 0
-    for activity in activities.values():
-        if (
-            activity.splits is not None
-            and len(activity.splits) == 1
-            and activity.distance_meters is not None
-            and abs(activity.splits[0].distance_meters - activity.distance_meters) < 1.0
-        ):
-            activity.splits = None
-            reset_count += 1
-    if reset_count:
-        await async_save_activities(hass, entry_slug, activities)
-    return reset_count
-
-
 async def async_wipe_activity_log(hass: HomeAssistant, entry_slug: str) -> None:
     """Permanently delete the persisted activity log for entry_slug.
 
@@ -214,8 +176,7 @@ def _fill_missing_from(incoming: Activity, previous: Activity) -> Activity:
     does). Replacing the saved record wholesale would wipe those — e.g. every
     history import used to erase all saved splits, forcing the splits backfill
     to re-download them all. A field that genuinely needs clearing must go
-    through async_save_activities directly, as
-    async_reset_single_whole_activity_splits does.
+    through async_save_activities directly.
     """
     fills = {
         f.name: getattr(previous, f.name)
@@ -239,6 +200,18 @@ async def async_get_latest_activity(hass: HomeAssistant, entry_slug: str) -> Act
     """The most recently started activity in the log, or None if it's empty."""
     activities = await async_load_activities(hass, entry_slug)
     return max(activities.values(), key=lambda a: a.start, default=None)
+
+
+async def _async_pause_splits_backfill(progress: BackfillProgress, seconds: float) -> None:
+    """Wait before the next download, showing a longer wait as backing off."""
+    backing_off = seconds > SPLITS_BACKFILL_PAUSE_SECONDS
+    if backing_off:
+        progress.state = "backing_off"
+        progress.notify()
+    await asyncio.sleep(seconds)
+    if backing_off:
+        progress.state = "running"
+        progress.notify()
 
 
 async def async_backfill_activity_splits(
@@ -294,10 +267,44 @@ async def async_backfill_activity_splits(
     progress.days_imported_this_run = 0
     progress.notify()
 
+    retrying: set[str] = set()
+    not_fetched = failures_in_a_row = 0
+    pause = SPLITS_BACKFILL_PAUSE_SECONDS
     try:
+        # A failed activity is added to the end of this list, for one more try
+        # once everything else is done.
         for i, activity in enumerate(pending):
-            async with request_lock:
-                activity.splits = await source.async_fetch_splits(activity.source_id)
+            if i:
+                await _async_pause_splits_backfill(progress, pause)
+            pause = SPLITS_BACKFILL_PAUSE_SECONDS
+            try:
+                async with request_lock:
+                    activity.splits = await source.async_fetch_splits(activity.source_id)
+            except WorkoutSourceReauthRequiredError:
+                # Nothing will work until the user enters a new key, and doing
+                # that reloads the entry, which starts this job again.
+                raise
+            except Exception as err:  # one bad activity must not stop the rest
+                _LOGGER.warning(
+                    "Could not fetch splits for %s activity %s: %r",
+                    entry_slug,
+                    activity.source_id,
+                    err,
+                )
+                failures_in_a_row += 1
+                if (
+                    isinstance(err, WorkoutSourceRateLimitedError)
+                    or failures_in_a_row >= _SPLITS_FAILURES_BEFORE_BACKING_OFF
+                ):
+                    pause = SPLITS_BACKFILL_BACKOFF_SECONDS
+                if activity.source_id in retrying:
+                    # Still None in the log, so the next start tries it again.
+                    not_fetched += 1
+                else:
+                    retrying.add(activity.source_id)
+                    pending.append(activity)
+                continue
+            failures_in_a_row = 0
             # async_record_activities, NOT a hand-rolled save of the
             # `activities` dict loaded once at the top of this function —
             # this job can run for hours (one request per activity,
@@ -315,13 +322,19 @@ async def async_backfill_activity_splits(
             # docstring, which already documents this exact guarantee.
             await async_record_activities(hass, entry_slug, [activity])
 
-            progress.days_imported_this_run = i + 1
-            progress.oldest_day_imported = activity.start.date()
+            progress.days_imported_this_run += 1
+            day = activity.start.date()
+            # A retried activity is newer than ones already done.
+            if progress.days_imported_this_run == 1 or day < progress.oldest_day_imported:
+                progress.oldest_day_imported = day
             progress.notify()
 
-            if i < len(pending) - 1:
-                await asyncio.sleep(SPLITS_BACKFILL_PAUSE_SECONDS)
-
+        if not_fetched:
+            _LOGGER.warning(
+                "Could not fetch splits for %d %s activities; will try again after a restart",
+                not_fetched,
+                entry_slug,
+            )
         progress.state = "complete"
         progress.notify()
     except Exception as err:  # surfaced to the status sensor, not raised
