@@ -189,6 +189,22 @@ def _parse_vo2_max(raw: dict[str, Any] | list[Any] | None) -> float | None:
     return latest
 
 
+def _parse_threshold_heart_rate(
+    raw: dict[str, Any] | list[Any] | None,
+) -> tuple[int | None, str | None]:
+    """(lactate threshold heart rate, how the zones were set) from the user's zones.
+
+    The running zones if they have their own threshold, otherwise the default
+    ones. Other sports have different thresholds, so they're not used.
+    """
+    zones = {zone.get("sport"): zone for zone in raw} if isinstance(raw, list) else {}
+    for sport in ("RUNNING", "DEFAULT"):
+        zone = zones.get(sport) or {}
+        if threshold := zone.get("lactateThresholdHeartRateUsed"):
+            return threshold, zone.get("trainingMethod")
+    return None, None
+
+
 def _parse_hrv(raw: dict[str, Any] | None) -> tuple[float | None, float | None, str | None]:
     """Extract (last_night_avg, weekly_avg, status) from GET /hrv-service/hrv/{date}.
 
@@ -473,6 +489,7 @@ class GarminSource(WorkoutSource):
         # two concurrent exchanges for no reason.
         self._auth_lock = asyncio.Lock()
         self._sleep_nights: list[SleepNight] = []
+        self._threshold_heart_rate: tuple[int | None, str | None] = (None, None)
         # Set once Garmin has rejected this API key — unlike Coros's token,
         # there is no "session expired, a relogin fixes it" case for this key
         # at all (see module docstring: no refresh token exists), so ANY
@@ -662,6 +679,14 @@ class GarminSource(WorkoutSource):
             "/metrics-service/metrics/maxmet/daily/"
             f"{(target_day - _VO2_MAX_LOOKBACK).isoformat()}/{day_str}"
         )
+        raw_zones = await self._async_request_optional(
+            # Without "false", Garmin makes up zones for users who have none.
+            "/biometric-service/heartRateZones/v2",
+            {"generateDefaults": "false"},
+        )
+        if raw_zones is not None:
+            self._threshold_heart_rate = _parse_threshold_heart_rate(raw_zones)
+        threshold_heart_rate, zone_method = self._threshold_heart_rate
 
         activities = [self._parse_activity(item) for item in raw_activities or []]
         summary = self._parse_daily_summary(raw_summary, target_day, raw_hrv)
@@ -680,7 +705,10 @@ class GarminSource(WorkoutSource):
             daily_summary=summary,
             sleep_nights=list(self._sleep_nights),
             fitness_assessment=FitnessAssessment(
-                source=self.key, vo2_max=_parse_vo2_max(raw_vo2_max)
+                source=self.key,
+                vo2_max=_parse_vo2_max(raw_vo2_max),
+                threshold_heart_rate=threshold_heart_rate,
+                heart_rate_zone_method=zone_method,
             ),
         )
 

@@ -302,6 +302,11 @@ Setting up the data (make sure all fields are `Text`)
   says how many nights were recorded in that time. Past nights are imported too,
   as far back as your **History to import** setting (see
   [Sleep over time](#sleep-over-time-garmin)).
+- **Lactate threshold heart rate** (Garmin only): the value in your Garmin heart
+  rate zones, using your running zones if they have one. It only changes when
+  your zones do, so it stays fixed if you entered it yourself. The
+  `zone_method` attribute shows how your zones are set, such as `CUSTOM` or
+  `LACTATE_THRESHOLD`.
 - **VO2 max** (Garmin only): your latest running or walking value, from the last
   28 days. Garmin's separate cycling value isn't included.
 - **Training load** (Garmin only): your total for the last 7 days, your weekly
