@@ -65,7 +65,7 @@ from .const import (
     STRAVA_OAUTH_SCOPES,
     WEEK_START_DAY_OPTIONS,
 )
-from .sources.base import WorkoutSourceAuthError, WorkoutSourceError
+from .sources.base import WorkoutSource, WorkoutSourceAuthError, WorkoutSourceError
 from .sources.coros import CorosSource
 from .sources.coros_mcp import CorosMcpClient, McpTokenSet
 from .sources.garmin import GarminSource
@@ -92,6 +92,11 @@ _SOURCE_PICKER_SCHEMA = vol.Schema(
         )
     }
 )
+
+
+def _credential_unique_id(source_type: str, credential: str) -> str:
+    """Identify an entry by its key or token without storing that in the clear."""
+    return f"{source_type}_{hashlib.sha256(credential.encode()).hexdigest()}"
 
 
 def _label_selector(options: dict[str, Any]) -> SelectSelector:
@@ -179,12 +184,6 @@ class HaWorkoutsConfigFlow(
         self._pending_oauth_data: dict[str, Any] | None = None
         self._pending_title: str | None = None
         self._apple_health_webhook_id: str | None = None
-        # Set by async_step_reauth, read by async_step_reauth_confirm — the
-        # existing entry's data (source type + its current, now-rejected
-        # credentials), so reauth_confirm knows which source's form to show
-        # and can pre-fill anything that isn't the actual bad credential
-        # (e.g. Coros's email/region, which reauth doesn't need to change).
-        self._reauth_entry_data: Mapping[str, Any] | None = None
 
     @property
     def logger(self) -> logging.Logger:
@@ -230,11 +229,10 @@ class HaWorkoutsConfigFlow(
             # never ends up stored as the entry's unique_id (visible in
             # diagnostics/logs more readily than entry.data). Re-entering the
             # SAME key (e.g. re-running setup by mistake) is correctly caught
-            # as already-configured; generating a genuinely new key for the
-            # same account is treated as a distinct entry, same as it would
-            # be for any other source's credential rotation.
+            # as already-configured. A new key entered here is treated as a
+            # distinct entry; Reconfigure is how to replace an existing one.
             await self.async_set_unique_id(
-                f"{SOURCE_GARMIN}_{hashlib.sha256(api_key.encode()).hexdigest()}"
+                _credential_unique_id(SOURCE_GARMIN, api_key)
             )
             self._abort_if_unique_id_configured()
 
@@ -271,7 +269,7 @@ class HaWorkoutsConfigFlow(
             # above: avoids ever storing the raw token as the entry's
             # unique_id.
             await self.async_set_unique_id(
-                f"{SOURCE_OURA}_{hashlib.sha256(access_token.encode()).hexdigest()}"
+                _credential_unique_id(SOURCE_OURA, access_token)
             )
             self._abort_if_unique_id_configured()
 
@@ -368,8 +366,9 @@ class HaWorkoutsConfigFlow(
             step_id="coros_mcp", data_schema=_STEP_COROS_MCP_SCHEMA, errors=errors
         )
 
-    # --- Reauth: Garmin key / Oura token / Coros password rejected --------
-    # (triggered by coordinator.py raising ConfigEntryAuthFailed — see
+    # --- Replacing a Garmin key / Oura token / Coros password --------------
+    # (by the user choosing Reconfigure, or after a rejection: triggered by
+    # coordinator.py raising ConfigEntryAuthFailed — see
     # sources/base.py's WorkoutSourceReauthRequiredError. Strava isn't
     # covered here: its OAuth2Session refreshes tokens transparently via
     # AbstractOAuth2FlowHandler, which has no equivalent "credential is just
@@ -381,36 +380,65 @@ class HaWorkoutsConfigFlow(
     async def async_step_reauth(
         self, entry_data: Mapping[str, Any]
     ) -> ConfigFlowResult:
-        self._reauth_entry_data = entry_data
         return await self.async_step_reauth_confirm()
 
     async def async_step_reauth_confirm(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        assert self._reauth_entry_data is not None
-        source_type = self._reauth_entry_data[CONF_SOURCE_TYPE]
+        return await self._async_step_new_credential(
+            self._get_reauth_entry(), "reauth_confirm", user_input
+        )
 
+    async def async_step_reconfigure(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Change a credential at any time, without waiting for it to be rejected."""
+        return await self._async_step_new_credential(
+            self._get_reconfigure_entry(), "reconfigure", user_input
+        )
+
+    async def _async_step_new_credential(
+        self, entry: ConfigEntry, step_id: str, user_input: dict[str, Any] | None
+    ) -> ConfigFlowResult:
+        """Ask for a replacement credential, check it, then save it to the entry."""
+        source_type = entry.data[CONF_SOURCE_TYPE]
+        source_name = source_type.capitalize()
         if source_type == SOURCE_GARMIN:
-            return await self._async_step_reauth_garmin(user_input)
-        if source_type == SOURCE_OURA:
-            return await self._async_step_reauth_oura(user_input)
-        if source_type == SOURCE_COROS:
-            return await self._async_step_reauth_coros(user_input)
-        # Strava/Apple Health never raise ConfigEntryAuthFailed (see this
-        # section's own comment above), so HA should never actually route
-        # here for them — this exists only so a future source type that
-        # forgets to add its own reauth branch fails loudly during
-        # development rather than silently 500ing on a real user's account.
-        raise ValueError(f"No reauth flow implemented for source type: {source_type}")
+            field, schema = CONF_GARMIN_API_KEY, STEP_GARMIN_SCHEMA
+        elif source_type == SOURCE_OURA:
+            field, schema = CONF_OURA_ACCESS_TOKEN, STEP_OURA_SCHEMA
+        elif source_type == SOURCE_COROS:
+            field, schema = CONF_PASSWORD, _STEP_COROS_REAUTH_SCHEMA
+            source_name = f"Coros ({entry.data[CONF_EMAIL]})"
+        else:
+            # Home Assistant offers Reconfigure on every entry of an integration
+            # that supports it. Strava and Apple Health have nothing to type in.
+            return self.async_abort(reason="reconfigure_not_supported")
 
-    async def _async_step_reauth_garmin(
-        self, user_input: dict[str, Any] | None = None
-    ) -> ConfigFlowResult:
         errors: dict[str, str] = {}
-
         if user_input is not None:
-            api_key = user_input[CONF_GARMIN_API_KEY]
-            source = GarminSource(self.hass, api_key)
+            credential = user_input[field]
+            unique_id = entry.unique_id
+            source: WorkoutSource
+            if source_type == SOURCE_COROS:
+                # Email and region are read from the existing entry, not
+                # re-asked — see _STEP_COROS_REAUTH_SCHEMA's own comment.
+                source = CorosSource(
+                    self.hass,
+                    entry.data[CONF_EMAIL],
+                    credential,
+                    entry.data.get(CONF_COROS_REGION, DEFAULT_COROS_REGION),
+                )
+            else:
+                source_class = GarminSource if source_type == SOURCE_GARMIN else OuraSource
+                source = source_class(self.hass, credential)
+                # Identifies these entries, so it has to follow the credential.
+                unique_id = _credential_unique_id(source_type, credential)
+                if any(
+                    other.unique_id == unique_id and other.entry_id != entry.entry_id
+                    for other in self._async_current_entries()
+                ):
+                    return self.async_abort(reason="already_configured")
             try:
                 await source.async_authenticate()
             except WorkoutSourceAuthError:
@@ -418,89 +446,18 @@ class HaWorkoutsConfigFlow(
             except WorkoutSourceError:
                 errors["base"] = "cannot_connect"
             except Exception:
-                _LOGGER.exception("Unexpected error validating Garmin API key during reauth")
+                _LOGGER.exception("Unexpected error validating new %s credential", source_type)
                 errors["base"] = "unknown"
             else:
                 return self.async_update_reload_and_abort(
-                    self._get_reauth_entry(),
-                    data_updates={CONF_GARMIN_API_KEY: api_key},
+                    entry, unique_id=unique_id, data_updates={field: credential}
                 )
 
         return self.async_show_form(
-            step_id="reauth_confirm",
-            data_schema=STEP_GARMIN_SCHEMA,
+            step_id=step_id,
+            data_schema=schema,
             errors=errors,
-            description_placeholders={"source_name": "Garmin"},
-        )
-
-    async def _async_step_reauth_oura(
-        self, user_input: dict[str, Any] | None = None
-    ) -> ConfigFlowResult:
-        errors: dict[str, str] = {}
-
-        if user_input is not None:
-            access_token = user_input[CONF_OURA_ACCESS_TOKEN]
-            source = OuraSource(self.hass, access_token)
-            try:
-                await source.async_authenticate()
-            except WorkoutSourceAuthError:
-                errors["base"] = "invalid_auth"
-            except WorkoutSourceError:
-                errors["base"] = "cannot_connect"
-            except Exception:
-                _LOGGER.exception("Unexpected error validating Oura access token during reauth")
-                errors["base"] = "unknown"
-            else:
-                return self.async_update_reload_and_abort(
-                    self._get_reauth_entry(),
-                    data_updates={CONF_OURA_ACCESS_TOKEN: access_token},
-                )
-
-        return self.async_show_form(
-            step_id="reauth_confirm",
-            data_schema=STEP_OURA_SCHEMA,
-            errors=errors,
-            description_placeholders={"source_name": "Oura"},
-        )
-
-    async def _async_step_reauth_coros(
-        self, user_input: dict[str, Any] | None = None
-    ) -> ConfigFlowResult:
-        errors: dict[str, str] = {}
-        assert self._reauth_entry_data is not None
-
-        if user_input is not None:
-            password = user_input[CONF_PASSWORD]
-            # Email and region are read from the existing entry, not
-            # re-asked — see _STEP_COROS_REAUTH_SCHEMA's own comment.
-            source = CorosSource(
-                self.hass,
-                self._reauth_entry_data[CONF_EMAIL],
-                password,
-                self._reauth_entry_data.get(CONF_COROS_REGION, DEFAULT_COROS_REGION),
-            )
-            try:
-                await source.async_authenticate()
-            except WorkoutSourceAuthError:
-                errors["base"] = "invalid_auth"
-            except WorkoutSourceError:
-                errors["base"] = "cannot_connect"
-            except Exception:
-                _LOGGER.exception("Unexpected error validating Coros credentials during reauth")
-                errors["base"] = "unknown"
-            else:
-                return self.async_update_reload_and_abort(
-                    self._get_reauth_entry(),
-                    data_updates={CONF_PASSWORD: password},
-                )
-
-        return self.async_show_form(
-            step_id="reauth_confirm",
-            data_schema=_STEP_COROS_REAUTH_SCHEMA,
-            errors=errors,
-            description_placeholders={
-                "source_name": f"Coros ({self._reauth_entry_data[CONF_EMAIL]})",
-            },
+            description_placeholders={"source_name": source_name},
         )
 
     # --- Apple Health: no auth, just generate & display a webhook URL ------
