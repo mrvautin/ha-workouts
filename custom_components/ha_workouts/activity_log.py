@@ -103,6 +103,12 @@ async def async_load_activities(hass: HomeAssistant, entry_slug: str) -> dict[st
     return {activity.source_id: activity for activity in activities}
 
 
+async def async_get_first_activity_day(hass: HomeAssistant, entry_slug: str) -> date | None:
+    """The day of the oldest saved activity, or None if there aren't any."""
+    activities = await async_load_activities(hass, entry_slug)
+    return min((a.start.date() for a in activities.values()), default=None)
+
+
 async def async_save_activities(
     hass: HomeAssistant, entry_slug: str, activities: dict[str, Activity]
 ) -> None:
@@ -263,7 +269,7 @@ async def async_backfill_activity_splits(
         return
 
     progress.state = "running"
-    progress.target_day = start_day
+    progress.target_day = pending[-1].start.date()
     progress.days_imported_this_run = 0
     progress.notify()
 
@@ -336,6 +342,13 @@ async def async_backfill_activity_splits(
                 entry_slug,
             )
         progress.state = "complete"
+        progress.notify()
+    except WorkoutSourceReauthRequiredError as err:
+        _LOGGER.warning(
+            "Splits import for %s stopped: the sign-in details were rejected", entry_slug
+        )
+        progress.state = "error"
+        progress.error = str(err)
         progress.notify()
     except Exception as err:  # surfaced to the status sensor, not raised
         _LOGGER.exception("Splits backfill failed for %s", entry_slug)

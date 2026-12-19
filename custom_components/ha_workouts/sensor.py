@@ -22,7 +22,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
 
-from .activity_log import async_backfill_activity_splits
+from .activity_log import async_backfill_activity_splits, async_get_first_activity_day
 from .backfill_progress import BackfillProgress
 from .const import (
     CONF_BACKFILL_DAYS,
@@ -49,7 +49,6 @@ from .statistics_import import (
     async_apply_activity_deltas,
     async_backfill_activity_statistics,
     async_backfill_personal_bests,
-    async_get_earliest_known_activity_day,
     async_get_lifetime_total,
     async_refresh_activity_log,
     async_sync_statistics_unit,
@@ -1416,19 +1415,7 @@ class BackfillStatusSensor(CoordinatorEntity[WorkoutDataUpdateCoordinator], Sens
 
 
 class HistoryStartSensor(CoordinatorEntity[WorkoutDataUpdateCoordinator], SensorEntity):
-    """Reports the earliest day this integration has confirmed has real
-    activity history, once the backfill's early-stop (see
-    statistics_import.py's _CONSECUTIVE_EMPTY_CHUNKS_TO_STOP) has discovered
-    it.
-
-    Doubles as a user-visible confirmation of how far back the import
-    actually reached — the same value is read back by
-    async_backfill_activity_statistics on every future run so it doesn't
-    needlessly re-walk a range it already confirmed is empty (see that
-    function's docstring). Stays unknown until the backfill has actually hit
-    the early-stop at least once; for a fixed (non-zero) backfill_days depth
-    it never triggers, so this sensor stays unknown in that configuration.
-    """
+    """The day of the oldest saved activity, updated as history is imported."""
 
     _attr_has_entity_name = True
     _attr_device_class = SensorDeviceClass.DATE
@@ -1454,9 +1441,8 @@ class HistoryStartSensor(CoordinatorEntity[WorkoutDataUpdateCoordinator], Sensor
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
-        # The persisted value only changes when the backfill's early-stop
-        # fires, which is signalled the same way BackfillStatusSensor learns
-        # of progress — piggyback on that rather than polling.
+        # Older activities only arrive through the history import, so follow its
+        # progress rather than polling.
         self._progress.listeners.append(self._handle_progress_change)
         await self._async_refresh_value()
 
@@ -1469,9 +1455,7 @@ class HistoryStartSensor(CoordinatorEntity[WorkoutDataUpdateCoordinator], Sensor
         self.hass.async_create_task(self._async_refresh_value())
 
     async def _async_refresh_value(self) -> None:
-        self._earliest_day = await async_get_earliest_known_activity_day(
-            self.hass, self._entry_slug
-        )
+        self._earliest_day = await async_get_first_activity_day(self.hass, self._entry_slug)
         self.async_write_ha_state()
 
     @property

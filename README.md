@@ -754,11 +754,12 @@ the charts above useful immediately instead of starting from an empty graph.
 - Depth options range from 90 days to "all available history." Longer
   ranges mean more API requests to your source, paced conservatively (see
   below), so a multi-year backfill can take several minutes.
-- For "all available history," the backfill stops automatically once it
-  finds several consecutive empty chunks — it doesn't walk all the way back
-  to the 1970s for an account with only a few months of real data. The
-  earliest day it actually found is shown on the `..._history_start_date`
-  sensor.
+- For "all available history," the backfill stops once it has found no
+  activities for 18 months or more, rather than walking all the way back to
+  the 1970s. If you had a longer break than that, set **Earliest activity
+  date** under **Configure** to bring in what came before it.
+- The `..._history_start_date` sensor shows the date of your oldest imported
+  activity.
 - Progress is visible on the `..._history_import_status` sensor.
 - It's gap-aware and self-healing: if Home Assistant restarts mid-backfill,
   the next run detects any incomplete range and re-fetches it rather than
