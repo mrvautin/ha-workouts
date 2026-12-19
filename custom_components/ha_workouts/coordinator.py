@@ -14,8 +14,9 @@ from homeassistant.util import dt as dt_util
 from .activity_log import async_get_latest_activity, async_record_activities
 from .backfill_progress import BackfillProgress
 from .const import CONSISTENCY_CHECK_INTERVAL, DEFAULT_UPDATE_INTERVAL, DOMAIN
-from .models import WorkoutData
+from .models import SleepNight, WorkoutData
 from .personal_bests import async_update_personal_bests
+from .sleep_history import async_record_recent_sleep
 from .sources.base import (
     WorkoutSource,
     WorkoutSourceAuthError,
@@ -74,6 +75,8 @@ class WorkoutDataUpdateCoordinator(DataUpdateCoordinator[WorkoutData]):
         # single coordinator poll.
         self.personal_best_update_listeners: list[Callable[[], None]] = []
 
+        self._recorded_sleep_nights: list[SleepNight] = []
+
     @callback
     def async_mark_updated_now(self) -> None:
         self.last_data_update = dt_util.now()
@@ -110,6 +113,12 @@ class WorkoutDataUpdateCoordinator(DataUpdateCoordinator[WorkoutData]):
         data.last_activity = await async_get_latest_activity(self.hass, self.source.key)
 
         now = dt_util.now()
+        if data.sleep_nights and data.sleep_nights != self._recorded_sleep_nights:
+            await async_record_recent_sleep(
+                self.hass, self.source.key, data.sleep_nights, now.date()
+            )
+            self._recorded_sleep_nights = data.sleep_nights
+
         if now >= self._next_consistency_check:
             self._next_consistency_check = now + CONSISTENCY_CHECK_INTERVAL
             await async_check_statistics_consistency(self.hass, self.source.key)

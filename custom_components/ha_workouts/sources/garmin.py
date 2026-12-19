@@ -698,6 +698,15 @@ class GarminSource(WorkoutSource):
             _LOGGER.debug("Could not fetch %s from Garmin: %r", path, err)
             return None
 
+    async def async_fetch_sleep_range(self, start: date, end: date) -> list[SleepNight]:
+        """Nights ending on these days, at most 31 of them. For the history import."""
+        return _parse_sleep_nights(
+            await self._request(
+                "/sleep-service/sleep/dailySleepSummariesByDate",
+                {"startDate": start.isoformat(), "endDate": end.isoformat()},
+            )
+        )
+
     async def async_fetch_splits(self, source_id: str) -> list[ActivitySplit]:
         """Fetch per-km/mile auto-lap splits for one activity.
 

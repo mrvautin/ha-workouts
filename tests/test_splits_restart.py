@@ -33,6 +33,7 @@ async def test_single_lap_splits_are_not_downloaded_again(hass):
         patch.object(GarminSource, "async_authenticate", AsyncMock()),
         patch.object(GarminSource, "async_fetch", AsyncMock(return_value=WorkoutData())),
         patch.object(GarminSource, "async_fetch_activities_range", AsyncMock(return_value=[])),
+        patch.object(GarminSource, "async_fetch_sleep_range", AsyncMock(return_value=[])),
         patch.object(GarminSource, "async_fetch_splits", AsyncMock(return_value=[])) as fetch,
     ):
         assert await hass.config_entries.async_setup(entry.entry_id)

@@ -299,7 +299,9 @@ Setting up the data (make sure all fields are `Text`)
   and light sleep for the last recorded night, with its date in the
   `night_ending` attribute. Sleep score and duration also have 7-day and 30-day
   averages, so you can see how your sleep is trending. Their `nights` attribute
-  says how many nights were recorded in that time.
+  says how many nights were recorded in that time. Past nights are imported too,
+  as far back as your **History to import** setting (see
+  [Sleep over time](#sleep-over-time-garmin)).
 - **VO2 max** (Garmin only): your latest running or walking value, from the last
   28 days. Garmin's separate cycling value isn't included.
 - **Coros health & fitness sensors** (only if you connected the optional
@@ -554,6 +556,20 @@ with `Period: Day` or `Period: Week` for finer granularity.
 Use the `sensor.garmin_running_yeartd` sensor (also `_weektd` and
 `_monthtd`). It's calculated straight from your activities and resets at the
 start of each year. Show it with an **Entity** or **Tile** card.
+
+### Sleep over time (Garmin)
+
+Use a **Statistics Graph** card with:
+
+- **Statistics**: Garmin sleep score (`ha_workouts:garmin_sleep_score`)
+- **Period**: Day, Week or Month
+- **Stat type**: Mean
+- **Graph type**: Line
+
+There are also statistics for `_sleep_duration_minutes`, `_deep_sleep_minutes`,
+`_rem_sleep_minutes` and `_light_sleep_minutes`. Each has one value per night,
+on the day you woke up. Pick these rather than the sleep sensors, which have no
+history from before you installed this version and can mix two nights in a day.
 
 ### Comparing two sources, or two activity types
 
