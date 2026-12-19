@@ -11,7 +11,7 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
-from .activity_log import async_get_latest_activity, async_record_activities
+from .activity_log import async_load_activities, async_record_activities
 from .backfill_progress import BackfillProgress
 from .const import CONSISTENCY_CHECK_INTERVAL, DEFAULT_UPDATE_INTERVAL, DOMAIN
 from .models import SleepNight, WorkoutData
@@ -24,6 +24,7 @@ from .sources.base import (
     WorkoutSourceReauthRequiredError,
 )
 from .statistics_import import async_check_statistics_consistency
+from .training_load import calculate_training_load
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -110,9 +111,11 @@ class WorkoutDataUpdateCoordinator(DataUpdateCoordinator[WorkoutData]):
             await async_update_personal_bests(self.hass, self.source.key, data.activities)
             for listener in self.personal_best_update_listeners:
                 listener()
-        data.last_activity = await async_get_latest_activity(self.hass, self.source.key)
-
         now = dt_util.now()
+        saved = (await async_load_activities(self.hass, self.source.key)).values()
+        data.last_activity = max(saved, key=lambda a: a.start, default=None)
+        data.training_load = calculate_training_load(saved, now.date())
+
         if data.sleep_nights and data.sleep_nights != self._recorded_sleep_nights:
             await async_record_recent_sleep(
                 self.hass, self.source.key, data.sleep_nights, now.date()

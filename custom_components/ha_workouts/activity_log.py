@@ -196,12 +196,6 @@ async def async_get_activities_in_range(
     return in_range
 
 
-async def async_get_latest_activity(hass: HomeAssistant, entry_slug: str) -> Activity | None:
-    """The most recently started activity in the log, or None if it's empty."""
-    activities = await async_load_activities(hass, entry_slug)
-    return max(activities.values(), key=lambda a: a.start, default=None)
-
-
 async def _async_pause_splits_backfill(progress: BackfillProgress, seconds: float) -> None:
     """Wait before the next download, showing a longer wait as backing off."""
     backing_off = seconds > SPLITS_BACKFILL_PAUSE_SECONDS
