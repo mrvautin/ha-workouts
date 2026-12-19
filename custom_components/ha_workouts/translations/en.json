@@ -159,6 +159,9 @@
       "sleep_score": {
         "name": "Sleep score"
       },
+      "vo2_max": {
+        "name": "VO2 max"
+      },
       "sleep_duration": {
         "name": "Sleep duration"
       },

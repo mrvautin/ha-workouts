@@ -230,11 +230,11 @@ class DailySummary:
 @dataclass(slots=True)
 class FitnessAssessment:
     """A point-in-time fitness/race-readiness snapshot, normalized across
-    sources — currently only produced by Coros's MCP
-    queryEvoLab tool, section=overview (see sources/coros_mcp.py).
+    sources — produced by Coros's MCP queryEvoLab tool, section=overview (see
+    sources/coros_mcp.py), and by Garmin, which only fills in vo2_max.
 
     Deliberately separate from DailySummary: unlike steps/HRV/sleep, which
-    are genuinely per-day figures, these are Coros's current best estimate
+    are genuinely per-day figures, these are the source's current best estimate
     given ALL of a user's training history — there's no meaningful "today's
     VO2max" the way there's a "today's step count". Fields are individually
     optional since Coros's own tool only returns whichever of these it has

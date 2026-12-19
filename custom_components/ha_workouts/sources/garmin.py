@@ -42,21 +42,14 @@ calls against a real account:
   _parse_splits_from_fit below, which parses that file's `lap` messages
   directly (via the fitdecode library) rather than trying to get this from
   any JSON endpoint.
-- VO2max and Training Readiness (score/level/feedback): BOTH genuinely
-  absent, despite Garmin Connect's own app clearly showing current values
-  for both via its "Training Status" widget. The spec's one VO2max-shaped
-  field (SummarizedActivityDTO.vO2MaxValue, on the activities list) was
-  confirmed, by direct testing against a real account, to never actually
-  be populated — checked across 50 real activities and a full recursive
-  scan of the single-activity detail response, zero non-null values found
-  anywhere. Both metrics live in Garmin's internal metrics/training-status
-  service, which only the OLD unofficial garminconnect library's
-  session-cookie login could reach (get_max_metrics/get_training_readiness)
-  — confirmed the new Personal API's bearer token is flatly rejected by
-  those old endpoints (a plain HTML sign-in page comes back, not even a
-  401). These are the two real feature losses versus the old unofficial
-  library; DailySummary has no vo2_max or training_readiness_* fields at
-  all for this source.
+- VO2 max: from GET /metrics-service/metrics/maxmet/daily/{start}/{end},
+  which Garmin added in late 2026 and which returned real values for a live
+  account. Only days with a measurement are included. Don't use
+  SummarizedActivityDTO.vO2MaxValue on the activities list: it was empty for
+  all 50 real activities checked.
+- Training Readiness (score/level/feedback): genuinely absent, despite Garmin
+  Connect's own app showing it. It lives in an internal Garmin service that
+  rejects the Personal API's bearer token, so there's no sensor for it.
 """
 from __future__ import annotations
 
@@ -65,7 +58,7 @@ import io
 import logging
 import zipfile
 from collections.abc import Callable
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Any
 
 import aiohttp
@@ -79,6 +72,7 @@ from ..models import (
     ActivityStreams,
     ActivityType,
     DailySummary,
+    FitnessAssessment,
     HeartRateSample,
     StreamSample,
     WorkoutData,
@@ -99,6 +93,10 @@ _TOKEN_PATH = "/personalapitoken-service/personal-api/personal-api-key/token"
 #: Garmin's sleep endpoint has been seen to hang. Without a limit of our own,
 #: that would hold up the whole poll for aiohttp's default five minutes.
 _OPTIONAL_REQUEST_TIMEOUT_SECONDS = 20
+
+#: Garmin only returns days with a new VO2 max measurement, so look back far
+#: enough to find the latest one.
+_VO2_MAX_LOOKBACK = timedelta(days=27)
 
 #: Pause after a network-level failure exchanging the Personal API key (DNS,
 #: timeout, connection refused — NOT a rejected key or rate limit, both
@@ -144,6 +142,21 @@ def _map_activity_type(activity_type: dict[str, Any]) -> ActivityType:
     if type_key in _ACTIVITY_TYPE_MAP:
         return _ACTIVITY_TYPE_MAP[type_key]
     return _PARENT_TYPE_ID_MAP.get(activity_type.get("parentTypeId"), ActivityType.OTHER)
+
+
+def _parse_vo2_max(raw: dict[str, Any] | list[Any] | None) -> float | None:
+    """The most recent running/walking VO2 max, or None without a measurement.
+
+    Cycling and rowing have their own values, which aren't comparable.
+    """
+    latest_day, latest = "", None
+    for row in raw if isinstance(raw, list) else []:
+        measured = row.get("generic") or {}
+        value = measured.get("vo2MaxPreciseValue") or measured.get("vo2MaxValue")
+        day = measured.get("calendarDate") or ""
+        if value and day >= latest_day:
+            latest_day, latest = day, value
+    return latest
 
 
 def _parse_hrv(raw: dict[str, Any] | None) -> tuple[float | None, float | None, str | None]:
@@ -610,6 +623,10 @@ class GarminSource(WorkoutSource):
         raw_sleep = await self._async_request_optional(
             "/sleep-service/sleep/dailySleep", {"date": day_str}
         )
+        raw_vo2_max = await self._async_request_optional(
+            "/metrics-service/metrics/maxmet/daily/"
+            f"{(target_day - _VO2_MAX_LOOKBACK).isoformat()}/{day_str}"
+        )
 
         activities = [self._parse_activity(item) for item in raw_activities or []]
         summary = self._parse_daily_summary(raw_summary, target_day, raw_hrv, raw_sleep)
@@ -623,7 +640,13 @@ class GarminSource(WorkoutSource):
         for activity in activities:
             activity.splits = await self.async_fetch_splits(activity.source_id)
 
-        return WorkoutData(activities=activities, daily_summary=summary)
+        return WorkoutData(
+            activities=activities,
+            daily_summary=summary,
+            fitness_assessment=FitnessAssessment(
+                source=self.key, vo2_max=_parse_vo2_max(raw_vo2_max)
+            ),
+        )
 
     async def _async_request_optional(
         self, path: str, params: dict[str, Any] | None = None
@@ -790,9 +813,6 @@ class GarminSource(WorkoutSource):
             rem_sleep_seconds=(
                 None if sleep.get("deviceRemCapable") is False else sleep.get("remSleepSeconds")
             ),
-            # VO2max and Training Readiness have no equivalent in Garmin's
-            # official Personal API — confirmed absent (see module
-            # docstring). Left unset (None) rather than guessed at.
         )
 
     @classmethod

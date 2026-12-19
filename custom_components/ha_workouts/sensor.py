@@ -123,20 +123,8 @@ DAILY_SUMMARY_SENSORS: tuple[WorkoutSensorDescription, ...] = (
             data.daily_summary.body_battery_max if data.daily_summary else None
         ),
     ),
-    # VO2 max and Training Readiness (score/level/feedback) are deliberately
-    # NOT sensors here: Garmin's official Personal API (see sources/garmin.py's
-    # module docstring) has no equivalent to either — confirmed absent from
-    # Garmin's own published OpenAPI spec, AND confirmed (by direct testing
-    # against a real account whose Garmin Connect app clearly shows a current
-    # VO2max) that the API's one VO2max-shaped field
-    # (SummarizedActivityDTO.vO2MaxValue) is never actually populated, across
-    # 50 real activities checked. Both come from Garmin's internal metrics/
-    # training-status service, which only the OLD unofficial garminconnect
-    # library's session-cookie login could reach — the new Personal API's
-    # bearer token is rejected by those endpoints entirely (plain sign-in
-    # page returned, not even a 401). A genuine feature loss from the pivot
-    # to official auth, not a parsing gap; DailySummary no longer even has
-    # these fields.
+    # Training Readiness is deliberately NOT a sensor: Garmin's Personal API
+    # has no equivalent (see sources/garmin.py's module docstring).
 )
 
 #: HRV sensors — split out from DAILY_SUMMARY_SENSORS since, unlike the rest
@@ -519,6 +507,19 @@ LAST_ACTIVITY_DETAIL_SENSORS: tuple[WorkoutSensorDescription, ...] = (
 #: Source types whose API exposes device-level daily stats (steps, HR, etc.).
 SOURCES_WITH_DAILY_SUMMARY = {SOURCE_GARMIN}
 
+GARMIN_FITNESS_SENSORS: tuple[WorkoutSensorDescription, ...] = (
+    WorkoutSensorDescription(
+        key="vo2_max",
+        translation_key="vo2_max",
+        native_unit_of_measurement="mL/kg/min",
+        state_class=SensorStateClass.MEASUREMENT,
+        suggested_display_precision=1,
+        value_fn=lambda data: (
+            data.fitness_assessment.vo2_max if data.fitness_assessment else None
+        ),
+    ),
+)
+
 #: The sleep sensors Garmin shares with Oura.
 GARMIN_SLEEP_SENSORS = tuple(
     description
@@ -668,7 +669,7 @@ def _async_remove_stale_entities(
     unique_id left in the registry but absent from current_unique_ids can
     only mean one thing: an OLDER version of this code created it and the
     current version no longer does (e.g. a WorkoutSensorDescription that
-    was since removed, like the vo2_max/training_readiness_*/
+    was since removed, like the training_readiness_*/
     last_activity_fastest_5k/10k sensors removed earlier this project).
     Those entities then sit forever showing "unavailable" with no value_fn
     ever writing to them again — a real, repeatedly-hit annoyance this
@@ -740,7 +741,11 @@ async def async_setup_entry(
     if source_type in SOURCES_WITH_HRV:
         summary_descriptions = list(HRV_SENSORS) + summary_descriptions
     if source_type == SOURCE_GARMIN:
-        summary_descriptions = list(GARMIN_SLEEP_SENSORS) + summary_descriptions
+        summary_descriptions = [
+            *GARMIN_SLEEP_SENSORS,
+            *GARMIN_FITNESS_SENSORS,
+            *summary_descriptions,
+        ]
     if source_type in SOURCES_WITH_OURA:
         summary_descriptions = list(OURA_SENSORS) + summary_descriptions
     if source_type in SOURCES_WITH_ACTIVITY_DETAIL:
