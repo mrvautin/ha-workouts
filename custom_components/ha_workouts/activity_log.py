@@ -106,48 +106,6 @@ async def async_save_activities(
     await _store(hass, entry_slug).async_save([_activity_to_dict(a) for a in activities.values()])
 
 
-async def async_reset_single_whole_activity_splits(hass: HomeAssistant, entry_slug: str) -> int:
-    """One-time migration: reset any activity whose stored splits are the
-    unmistakable signature of a real, now-fixed parsing bug back to None, so
-    the existing splits backfill job (async_backfill_activity_splits, which
-    only re-fetches activities with splits is None) naturally re-fetches
-    real per-km data for them.
-
-    The bug (sources/garmin.py, fixed alongside this migration): Garmin's
-    JSON activity-detail endpoint's splitSummaries field formally supports
-    per-km markers (splitType MARKER_KILOMETER) but — confirmed by testing
-    against 11+ real activities — never actually returns them; the old
-    parser instead kept a DIFFERENT splitType (INTERVAL_ACTIVE) that turned
-    out to be a single whole-activity-duration summary bucket, not a real
-    lap. Every activity synced before the fix (which downloads and parses
-    the original .FIT file instead) ended up with exactly one "split"
-    covering its entire distance — that specific shape (len(splits) == 1
-    AND that split's distance within 1 metre of the activity's own total
-    distance) is the unambiguous signature of this bug, distinct from a
-    genuinely short activity that might legitimately have just one real
-    km-split (which wouldn't coincidentally match the activity's FULL
-    distance to within a metre — a real single first-km split of a longer
-    run is shorter than the activity's total distance).
-
-    Returns the number of activities reset, for a one-line log message at
-    the call site.
-    """
-    activities = await async_load_activities(hass, entry_slug)
-    reset_count = 0
-    for activity in activities.values():
-        if (
-            activity.splits is not None
-            and len(activity.splits) == 1
-            and activity.distance_meters is not None
-            and abs(activity.splits[0].distance_meters - activity.distance_meters) < 1.0
-        ):
-            activity.splits = None
-            reset_count += 1
-    if reset_count:
-        await async_save_activities(hass, entry_slug, activities)
-    return reset_count
-
-
 async def async_wipe_activity_log(hass: HomeAssistant, entry_slug: str) -> None:
     """Permanently delete the persisted activity log for entry_slug.
 
@@ -214,8 +172,7 @@ def _fill_missing_from(incoming: Activity, previous: Activity) -> Activity:
     does). Replacing the saved record wholesale would wipe those — e.g. every
     history import used to erase all saved splits, forcing the splits backfill
     to re-download them all. A field that genuinely needs clearing must go
-    through async_save_activities directly, as
-    async_reset_single_whole_activity_splits does.
+    through async_save_activities directly.
     """
     fills = {
         f.name: getattr(previous, f.name)
