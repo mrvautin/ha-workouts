@@ -18,6 +18,7 @@ from typing import Any
 import voluptuous as vol
 from homeassistant.components import webhook
 from homeassistant.config_entries import (
+    SOURCE_REAUTH,
     ConfigEntry,
     ConfigFlowResult,
     OptionsFlow,
@@ -449,8 +450,20 @@ class HaWorkoutsConfigFlow(
                 _LOGGER.exception("Unexpected error validating new %s credential", source_type)
                 errors["base"] = "unknown"
             else:
-                return self.async_update_reload_and_abort(
-                    entry, unique_id=unique_id, data_updates={field: credential}
+                # Not async_update_reload_and_abort: our update listener already
+                # reloads a loaded entry that changed, so that would do it twice.
+                listener_reloads = bool(entry.update_listeners)
+                changed = self.hass.config_entries.async_update_entry(
+                    entry, unique_id=unique_id, data={**entry.data, field: credential}
+                )
+                if not (changed and listener_reloads):
+                    self.hass.config_entries.async_schedule_reload(entry.entry_id)
+                return self.async_abort(
+                    reason=(
+                        "reauth_successful"
+                        if self.source == SOURCE_REAUTH
+                        else "reconfigure_successful"
+                    )
                 )
 
         return self.async_show_form(
