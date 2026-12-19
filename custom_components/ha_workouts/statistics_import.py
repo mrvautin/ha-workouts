@@ -117,7 +117,11 @@ from .personal_bests import (
     async_wipe_personal_bests_scanned_flag,
 )
 from .sleep_history import async_wipe_sleep_history, sleep_statistic_ids
-from .sources.base import WorkoutSource, WorkoutSourceRateLimitedError
+from .sources.base import (
+    WorkoutSource,
+    WorkoutSourceRateLimitedError,
+    WorkoutSourceReauthRequiredError,
+)
 from .units import METERS_PER_KM, METERS_PER_MILE, get_source_distance_unit
 
 _LOGGER = logging.getLogger(__name__)
@@ -150,10 +154,9 @@ _RATE_LIMIT_RETRY_DELAYS = (60, 300, 900)  # 1 min, 5 min, 15 min
 # still costs a full request + backfill_chunk_pause_seconds wait, for no
 # benefit. This is a real bug that was hit in practice: a real account's
 # backfill was still fetching chunks back to 2018 with zero real data past
-# ~Feb 2026. 3 consecutive empty chunks (~270 days with zero activities) is
-# generous enough to not falsely stop during a genuinely long inactive
-# stretch occurring MID-HISTORY (e.g. an injury break) while still cutting
-# off a many-years-long walk through empty history quickly.
+# ~Feb 2026. 6 consecutive empty chunks means a break of up to 18 months
+# MID-HISTORY (e.g. an injury) never stops the walk, wherever the chunk edges
+# fall, while still cutting off a many-years-long walk through empty history.
 #
 # Deliberately gated on "at least one activity has been seen" (see
 # seen_any_activity below) rather than counting from the very first chunk —
@@ -166,7 +169,7 @@ _RATE_LIMIT_RETRY_DELAYS = (60, 300, 900)  # 1 min, 5 min, 15 min
 # and fixed by this gating). The looser threshold below
 # (_CONSECUTIVE_EMPTY_CHUNKS_BEFORE_ANY_ACTIVITY) still protects a genuinely
 # empty/new account from grinding all the way to 1970.
-_CONSECUTIVE_EMPTY_CHUNKS_TO_STOP = 3
+_CONSECUTIVE_EMPTY_CHUNKS_TO_STOP = 6
 
 # Looser counterpart to _CONSECUTIVE_EMPTY_CHUNKS_TO_STOP above, used ONLY
 # before any activity has been seen at all (seen_any_activity is still
@@ -303,20 +306,16 @@ _EARLIEST_DAY_STORAGE_VERSION = 1
 
 
 def _earliest_known_activity_day_store(hass: HomeAssistant, entry_slug: str) -> Store[str]:
-    return Store(hass, _EARLIEST_DAY_STORAGE_VERSION, f"ha_workouts_earliest_day_{entry_slug}")
+    # Not the older "earliest_day" key: those dates came from a shorter stopping
+    # rule and moved forward over time, so they're worked out again once.
+    return Store(hass, _EARLIEST_DAY_STORAGE_VERSION, f"ha_workouts_history_boundary_{entry_slug}")
 
 
 async def async_get_earliest_known_activity_day(hass: HomeAssistant, entry_slug: str) -> date | None:
-    """The earliest day this backfill has confirmed has (or could have) real
-    activity data, if that's ever been established — see
-    async_backfill_activity_statistics's early-stop logic for how.
+    """Where the history import stopped looking, if it has found that point.
 
-    Also exposed as sensor.py's HistoryStartSensor, both to make this visible
-    (rather than a purely internal cache) and to double as the persistence
-    that lets future backfill runs skip re-walking a confirmed-empty range —
-    see that function's docstring for why re-deriving this from scratch every
-    run would otherwise be a real, confirmed performance bug for "All
-    available history" on an account with only a few months of real data.
+    Lets later imports skip the empty years before it. This is some way before
+    the first activity; see activity_log.async_get_first_activity_day for that.
     """
     raw = await _earliest_known_activity_day_store(hass, entry_slug).async_load()
     return date.fromisoformat(raw) if raw else None
@@ -385,6 +384,9 @@ async def async_wipe_source_data(
     for statistic_id in statistic_ids:
         await _applied_source_ids_store(hass, statistic_id).async_remove()
     await _earliest_known_activity_day_store(hass, entry_slug).async_remove()
+    await Store(
+        hass, _EARLIEST_DAY_STORAGE_VERSION, f"ha_workouts_earliest_day_{entry_slug}"
+    ).async_remove()
     await async_wipe_activity_log(hass, entry_slug)
     await async_wipe_sleep_history(hass, entry_slug)
     await async_wipe_personal_bests(hass, entry_slug)
@@ -428,6 +430,10 @@ async def async_backfill_activity_statistics(
     end_day = today - timedelta(days=1)
     start_day = date(1970, 1, 1) if backfill_days == 0 else today - timedelta(days=backfill_days)
 
+    # Once the start is known, always walk all the way to it. Chunks are counted
+    # back from yesterday, so stopping early again would land on a later day
+    # each time.
+    start_is_known = earliest_override is not None
     if earliest_override is not None:
         start_day = max(start_day, earliest_override)
     else:
@@ -440,11 +446,13 @@ async def async_backfill_activity_statistics(
         # above — the override is explicitly meant to bypass this cache,
         # including a stale/wrong value cached by the pre-fix bug.
         cached_earliest = await async_get_earliest_known_activity_day(hass, entry_slug)
+        start_is_known = cached_earliest is not None
         if cached_earliest is not None and cached_earliest > start_day:
             start_day = cached_earliest
 
     progress.state = "running"
-    progress.target_day = start_day
+    # 1970 only means "as far back as there is", so don't show it as a date.
+    progress.target_day = start_day if start_day.year > 1970 else None
     progress.days_imported_this_run = 0
     progress.notify()
 
@@ -516,7 +524,7 @@ async def async_backfill_activity_statistics(
                     if seen_any_activity
                     else _CONSECUTIVE_EMPTY_CHUNKS_BEFORE_ANY_ACTIVITY
                 )
-                if consecutive_empty_chunks >= threshold:
+                if not start_is_known and consecutive_empty_chunks >= threshold:
                     if seen_any_activity:
                         # A confirmed gap BEHIND real activity already found
                         # — e.g. an injury break mid-history, or genuinely no
@@ -587,6 +595,15 @@ async def async_backfill_activity_statistics(
             await async_record_activities(hass, entry_slug, all_activities)
 
         progress.state = "complete"
+        progress.target_day = earliest_day_reached
+        progress.notify()
+    except WorkoutSourceReauthRequiredError as err:
+        # Entering new details reloads the entry, which starts this again.
+        _LOGGER.warning(
+            "History import for %s stopped: the sign-in details were rejected", entry_slug
+        )
+        progress.state = "error"
+        progress.error = str(err)
         progress.notify()
     except Exception as err:  # surfaced to the status sensor, not raised
         _LOGGER.exception("Backfill failed for %s", entry_slug)
