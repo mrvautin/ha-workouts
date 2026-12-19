@@ -27,8 +27,9 @@ from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
 from .backfill_progress import BackfillProgress
-from .const import SPLITS_BACKFILL_PAUSE_SECONDS
+from .const import SPLITS_BACKFILL_BACKOFF_SECONDS, SPLITS_BACKFILL_PAUSE_SECONDS
 from .models import Activity, ActivitySplit, ActivityType
+from .sources.base import WorkoutSourceRateLimitedError, WorkoutSourceReauthRequiredError
 
 if TYPE_CHECKING:
     from .sources.garmin import GarminSource
@@ -36,6 +37,9 @@ if TYPE_CHECKING:
 _LOGGER = logging.getLogger(__name__)
 
 _STORAGE_VERSION = 1
+
+#: One failure is probably that activity; several in a row, Garmin itself.
+_SPLITS_FAILURES_BEFORE_BACKING_OFF = 3
 
 
 def _store(hass: HomeAssistant, entry_slug: str) -> Store[list[dict]]:
@@ -198,6 +202,18 @@ async def async_get_latest_activity(hass: HomeAssistant, entry_slug: str) -> Act
     return max(activities.values(), key=lambda a: a.start, default=None)
 
 
+async def _async_pause_splits_backfill(progress: BackfillProgress, seconds: float) -> None:
+    """Wait before the next download, showing a longer wait as backing off."""
+    backing_off = seconds > SPLITS_BACKFILL_PAUSE_SECONDS
+    if backing_off:
+        progress.state = "backing_off"
+        progress.notify()
+    await asyncio.sleep(seconds)
+    if backing_off:
+        progress.state = "running"
+        progress.notify()
+
+
 async def async_backfill_activity_splits(
     hass: HomeAssistant,
     entry_slug: str,
@@ -251,10 +267,44 @@ async def async_backfill_activity_splits(
     progress.days_imported_this_run = 0
     progress.notify()
 
+    retrying: set[str] = set()
+    not_fetched = failures_in_a_row = 0
+    pause = SPLITS_BACKFILL_PAUSE_SECONDS
     try:
+        # A failed activity is added to the end of this list, for one more try
+        # once everything else is done.
         for i, activity in enumerate(pending):
-            async with request_lock:
-                activity.splits = await source.async_fetch_splits(activity.source_id)
+            if i:
+                await _async_pause_splits_backfill(progress, pause)
+            pause = SPLITS_BACKFILL_PAUSE_SECONDS
+            try:
+                async with request_lock:
+                    activity.splits = await source.async_fetch_splits(activity.source_id)
+            except WorkoutSourceReauthRequiredError:
+                # Nothing will work until the user enters a new key, and doing
+                # that reloads the entry, which starts this job again.
+                raise
+            except Exception as err:  # one bad activity must not stop the rest
+                _LOGGER.warning(
+                    "Could not fetch splits for %s activity %s: %r",
+                    entry_slug,
+                    activity.source_id,
+                    err,
+                )
+                failures_in_a_row += 1
+                if (
+                    isinstance(err, WorkoutSourceRateLimitedError)
+                    or failures_in_a_row >= _SPLITS_FAILURES_BEFORE_BACKING_OFF
+                ):
+                    pause = SPLITS_BACKFILL_BACKOFF_SECONDS
+                if activity.source_id in retrying:
+                    # Still None in the log, so the next start tries it again.
+                    not_fetched += 1
+                else:
+                    retrying.add(activity.source_id)
+                    pending.append(activity)
+                continue
+            failures_in_a_row = 0
             # async_record_activities, NOT a hand-rolled save of the
             # `activities` dict loaded once at the top of this function —
             # this job can run for hours (one request per activity,
@@ -272,13 +322,19 @@ async def async_backfill_activity_splits(
             # docstring, which already documents this exact guarantee.
             await async_record_activities(hass, entry_slug, [activity])
 
-            progress.days_imported_this_run = i + 1
-            progress.oldest_day_imported = activity.start.date()
+            progress.days_imported_this_run += 1
+            day = activity.start.date()
+            # A retried activity is newer than ones already done.
+            if progress.days_imported_this_run == 1 or day < progress.oldest_day_imported:
+                progress.oldest_day_imported = day
             progress.notify()
 
-            if i < len(pending) - 1:
-                await asyncio.sleep(SPLITS_BACKFILL_PAUSE_SECONDS)
-
+        if not_fetched:
+            _LOGGER.warning(
+                "Could not fetch splits for %d %s activities; will try again after a restart",
+                not_fetched,
+                entry_slug,
+            )
         progress.state = "complete"
         progress.notify()
     except Exception as err:  # surfaced to the status sensor, not raised
