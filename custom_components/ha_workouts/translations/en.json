@@ -165,6 +165,18 @@
       "sleep_duration": {
         "name": "Sleep duration"
       },
+      "sleep_score_7_day_average": {
+        "name": "Sleep score 7-day average"
+      },
+      "sleep_score_30_day_average": {
+        "name": "Sleep score 30-day average"
+      },
+      "sleep_duration_7_day_average": {
+        "name": "Sleep duration 7-day average"
+      },
+      "sleep_duration_30_day_average": {
+        "name": "Sleep duration 30-day average"
+      },
       "recovery_percent": {
         "name": "Recovery"
       },

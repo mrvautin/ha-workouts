@@ -292,10 +292,14 @@ Setting up the data (make sure all fields are `Text`)
 
 - **Daily summary sensors** (Garmin only — Coros/Strava/Apple Health have no
   equivalent): steps, resting heart rate, active calories, floors climbed,
-  average stress, body battery, HRV (last night average, 7-day average,
-  status), and last night's sleep (score, duration, and time in deep, REM and
-  light sleep). Training Readiness is **not** available (see
+  average stress, body battery, and HRV (last night average, 7-day average,
+  status). Training Readiness is **not** available (see
   [Garmin setup](#garmin-setup)).
+- **Sleep** (Garmin): score, duration, and time in deep, REM
+  and light sleep for the last recorded night, with its date in the
+  `night_ending` attribute. Sleep score and duration also have 7-day and 30-day
+  averages, so you can see how your sleep is trending. Their `nights` attribute
+  says how many nights were recorded in that time.
 - **VO2 max** (Garmin only): your latest running or walking value, from the last
   28 days. Garmin's separate cycling value isn't included.
 - **Coros health & fitness sensors** (only if you connected the optional
