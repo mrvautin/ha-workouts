@@ -184,8 +184,8 @@ class DailySummary:
     #: "BALANCED"/"UNBALANCED"/"LOW" — kept as the source's raw string rather
     #: than normalized, since there's no other source to normalize against yet.
     hrv_status: str | None = None
-    #: 0-100, from Coros's own MCP querySleepOverview tool — a genuine numeric
-    #: score, unlike hrv_status above which has no Coros equivalent.
+    #: 0-100, from Garmin, Oura, or Coros's MCP querySleepOverview tool — a
+    #: genuine numeric score, unlike hrv_status above which has no Coros equivalent.
     sleep_score: int | None = None
     #: Coros's own qualitative bucket, e.g. "Heavy training allowed" — kept
     #: as the source's raw string, same reasoning as hrv_status/
@@ -210,7 +210,8 @@ class DailySummary:
     #: separate from sleep_score (PublicDailySleep.score, shared field above)
     #: and readiness_score above; Oura computes all three independently.
     activity_score: int | None = None
-    #: Deep/REM/light/awake sleep stage durations in seconds, from Oura's
+    #: Deep/REM/light sleep stage durations in seconds. Garmin returns them
+    #: with the rest of its sleep data; for Oura they come from its
     #: separate "sleep" (session-level) endpoint — NOT available on the same
     #: document as sleep_score above (PublicDailySleep has no duration
     #: fields at all, confirmed via Oura's schema: only id/day/score/

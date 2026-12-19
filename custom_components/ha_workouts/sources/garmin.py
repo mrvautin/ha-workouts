@@ -96,6 +96,10 @@ _LOGGER = logging.getLogger(__name__)
 _BASE_URL = "https://personal.connectapi.garmin.com"
 _TOKEN_PATH = "/personalapitoken-service/personal-api/personal-api-key/token"
 
+#: Garmin's sleep endpoint has been seen to hang. Without a limit of our own,
+#: that would hold up the whole poll for aiohttp's default five minutes.
+_OPTIONAL_REQUEST_TIMEOUT_SECONDS = 20
+
 #: Pause after a network-level failure exchanging the Personal API key (DNS,
 #: timeout, connection refused — NOT a rejected key or rate limit, both
 #: handled separately) before surfacing the error — see CorosSource's
@@ -601,9 +605,12 @@ class GarminSource(WorkoutSource):
             {"startDate": day_str, "endDate": day_str},
         )
         raw_hrv = await self._request(f"/hrv-service/hrv/{day_str}")
+        raw_sleep = await self._async_request_optional(
+            "/sleep-service/sleep/dailySleep", {"date": day_str}
+        )
 
         activities = [self._parse_activity(item) for item in raw_activities or []]
-        summary = self._parse_daily_summary(raw_summary, target_day, raw_hrv)
+        summary = self._parse_daily_summary(raw_summary, target_day, raw_hrv, raw_sleep)
 
         # Splits are one extra API call per activity — cheap here since a
         # single day's poll only ever returns a handful of new activities at
@@ -615,6 +622,24 @@ class GarminSource(WorkoutSource):
             activity.splits = await self.async_fetch_splits(activity.source_id)
 
         return WorkoutData(activities=activities, daily_summary=summary)
+
+    async def _async_request_optional(
+        self, path: str, params: dict[str, Any] | None = None
+    ) -> dict[str, Any] | list[Any] | None:
+        """GET an endpoint only some sensors need, or None if it failed.
+
+        A failure or a slow response here must not cost the user every other
+        sensor, so only problems that affect all requests (auth, rate limiting)
+        are raised.
+        """
+        try:
+            async with asyncio.timeout(_OPTIONAL_REQUEST_TIMEOUT_SECONDS):
+                return await self._request(path, params)
+        except WorkoutSourceRateLimitedError:
+            raise
+        except (WorkoutSourceError, TimeoutError) as err:
+            _LOGGER.debug("Could not fetch %s from Garmin: %r", path, err)
+            return None
 
     async def async_fetch_splits(self, source_id: str) -> list[ActivitySplit]:
         """Fetch per-km/mile auto-lap splits for one activity.
@@ -723,6 +748,7 @@ class GarminSource(WorkoutSource):
         raw_summary: dict[str, Any] | list[Any],
         target_day: date,
         raw_hrv: dict[str, Any] | list[Any],
+        raw_sleep: dict[str, Any] | list[Any] | None = None,
     ) -> DailySummary:
         summary_days = raw_summary.get("data") if isinstance(raw_summary, dict) else None
         day_summary = (summary_days or [{}])[-1] if summary_days else {}
@@ -735,6 +761,11 @@ class GarminSource(WorkoutSource):
         hrv_last_night_avg, hrv_weekly_avg, hrv_status = _parse_hrv(
             raw_hrv if isinstance(raw_hrv, dict) else None
         )
+        sleep = raw_sleep if isinstance(raw_sleep, dict) else {}
+        # No sleep recorded: leave every value unknown rather than reporting 0.
+        if not sleep.get("sleepTimeSeconds"):
+            sleep = {}
+        overall_score = (sleep.get("sleepScores") or {}).get("overall") or {}
 
         return DailySummary(
             source=self.key,
@@ -749,6 +780,14 @@ class GarminSource(WorkoutSource):
             hrv_last_night_avg=hrv_last_night_avg,
             hrv_weekly_avg=hrv_weekly_avg,
             hrv_status=hrv_status,
+            sleep_seconds=sleep.get("sleepTimeSeconds"),
+            sleep_score=overall_score.get("value"),
+            deep_sleep_seconds=sleep.get("deepSleepSeconds"),
+            light_sleep_seconds=sleep.get("lightSleepSeconds"),
+            # A device that can't detect REM hasn't measured 0 minutes of it.
+            rem_sleep_seconds=(
+                None if sleep.get("deviceRemCapable") is False else sleep.get("remSleepSeconds")
+            ),
             # VO2max and Training Readiness have no equivalent in Garmin's
             # official Personal API — confirmed absent (see module
             # docstring). Left unset (None) rather than guessed at.

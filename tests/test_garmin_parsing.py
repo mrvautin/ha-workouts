@@ -1,9 +1,18 @@
 """Garmin response parsing: activity types, HR zones, activities, FIT splits."""
+import asyncio
 from datetime import date, datetime
+from unittest.mock import AsyncMock
 
 import pytest
 
-from custom_components.ha_workouts.models import ActivityType
+from custom_components.ha_workouts.models import ActivityType, WorkoutData
+from custom_components.ha_workouts.sensor import GARMIN_SLEEP_SENSORS
+from custom_components.ha_workouts.sources import garmin
+from custom_components.ha_workouts.sources.base import (
+    WorkoutSourceError,
+    WorkoutSourceRateLimitedError,
+    WorkoutSourceReauthRequiredError,
+)
 from custom_components.ha_workouts.sources.garmin import (
     GarminSource,
     _map_activity_type,
@@ -145,6 +154,89 @@ def test_parse_daily_summary_empty():
     summary = _source()._parse_daily_summary({}, date(2026, 12, 6), {})
     assert summary.steps is None
     assert summary.hrv_last_night_avg is None
+
+
+# --- Sleep -------------------------------------------------------------------
+
+_SLEEP = {
+    "calendarDate": "2026-12-06",
+    "sleepTimeSeconds": 27000,
+    "deepSleepSeconds": 5400,
+    "lightSleepSeconds": 15600,
+    "remSleepSeconds": 6000,
+    "deviceRemCapable": True,
+    "sleepScores": {"overall": {"value": 82, "qualifierKey": "GOOD"}},
+}
+
+
+_HANGS = object()
+
+
+async def _fetch_with_sleep(sleep) -> WorkoutData:
+    """One poll where only the daily summary and sleep have anything to say."""
+
+    async def request(path, params=None):
+        if path == "/sleep-service/sleep/dailySleep":
+            assert params == {"date": "2026-12-06"}
+            if sleep is _HANGS:
+                await asyncio.Event().wait()
+            if isinstance(sleep, Exception):
+                raise sleep
+            return sleep
+        if path == "/usersummary-service/v2/dailysummaries":
+            return {"data": [{"movement": {"steps": {"value": 12000}}}]}
+        return {}
+
+    source = _source()
+    source._request = AsyncMock(side_effect=request)
+    return await source.async_fetch(date(2026, 12, 6))
+
+
+def _sleep_values(data: WorkoutData) -> dict[str, object]:
+    return {d.key: d.value_fn(data) for d in GARMIN_SLEEP_SENSORS}
+
+
+async def test_sleep():
+    assert _sleep_values(await _fetch_with_sleep(_SLEEP)) == {
+        "sleep_score": 82,
+        "sleep_duration": 450.0,
+        "deep_sleep_duration": 90.0,
+        "rem_sleep_duration": 100.0,
+        "light_sleep_duration": 260.0,
+    }
+
+
+async def test_sleep_without_rem_or_score():
+    sleep = {**_SLEEP, "deviceRemCapable": False, "remSleepSeconds": 0, "sleepScores": None}
+    values = _sleep_values(await _fetch_with_sleep(sleep))
+    assert values["rem_sleep_duration"] is None
+    assert values["sleep_score"] is None
+    assert values["sleep_duration"] == 450.0
+
+
+@pytest.mark.parametrize(
+    "sleep",
+    [
+        {},
+        None,
+        {"sleepTimeSeconds": None, "deepSleepSeconds": 0},
+        {"sleepTimeSeconds": 0, "deepSleepSeconds": 0},
+        WorkoutSourceError("server error"),
+        TimeoutError(),
+        _HANGS,
+    ],
+)
+async def test_no_sleep_leaves_the_other_sensors_alone(sleep, monkeypatch):
+    monkeypatch.setattr(garmin, "_OPTIONAL_REQUEST_TIMEOUT_SECONDS", 0.01)
+    data = await _fetch_with_sleep(sleep)
+    assert set(_sleep_values(data).values()) == {None}
+    assert data.daily_summary.steps == 12000
+
+
+@pytest.mark.parametrize("error", [WorkoutSourceRateLimitedError, WorkoutSourceReauthRequiredError])
+async def test_sleep_does_not_hide_account_wide_errors(error):
+    with pytest.raises(error):
+        await _fetch_with_sleep(error("x"))
 
 
 # --- FIT splits -------------------------------------------------------------

@@ -292,8 +292,9 @@ Setting up the data (make sure all fields are `Text`)
 
 - **Daily summary sensors** (Garmin only — Coros/Strava/Apple Health have no
   equivalent): steps, resting heart rate, active calories, floors climbed,
-  average stress, body battery, and HRV (last night average, 7-day average,
-  status). VO2 max and Training Readiness are **not** available — Garmin's
+  average stress, body battery, HRV (last night average, 7-day average,
+  status), and last night's sleep (score, duration, and time in deep, REM and
+  light sleep). VO2 max and Training Readiness are **not** available — Garmin's
   official Personal API has no equivalent to either of the old unofficial
   API's values (see [Garmin setup](#garmin-setup)).
 - **Coros health & fitness sensors** (only if you connected the optional
