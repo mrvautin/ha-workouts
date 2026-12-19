@@ -2,6 +2,7 @@
 lifetime-cumulative totals (for aggregated charting), and the most recent activity."""
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -857,7 +858,7 @@ async def async_setup_entry(
     if source_type == SOURCE_GARMIN:
         current_unique_ids.add(f"{entry.entry_id}_splits_backfill_status")
 
-    def _add_activity_type_sensors(_task: object | None = None) -> None:
+    def _add_activity_type_sensors() -> None:
         activity_entities = [
             CumulativeActivitySensor(
                 coordinator,
@@ -984,7 +985,15 @@ async def async_setup_entry(
         # backfill finishes, so that seed always finds the final baseline rather
         # than racing it and permanently starting from 0 if the backfill is
         # still running at setup time.
-        backfill_task.add_done_callback(_add_activity_type_sensors)
+
+        def _on_backfill_done(task: asyncio.Task[None]) -> None:
+            # Cancelled means the entry is being unloaded. Adding the sensors
+            # then would leave them unavailable, and make Home Assistant refuse
+            # the next setup's as duplicates.
+            if not task.cancelled():
+                _add_activity_type_sensors()
+
+        backfill_task.add_done_callback(_on_backfill_done)
 
         # One-time re-fetch of saved history when a release bumps
         # const.ACTIVITY_REFRESH_REVISION; a no-op on every other start.
